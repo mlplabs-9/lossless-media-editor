@@ -1,0 +1,210 @@
+package com.llme.app.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.llme.app.R
+import com.llme.app.service.ProcessingCoordinator
+import com.llme.app.ui.components.SaveAndProgressOverlay
+import com.llme.app.ui.screens.HomeScreen
+import com.llme.app.ui.screens.SettingsScreen
+import com.llme.app.ui.screens.WorkspaceScreen
+import com.llme.app.ui.theme.LlmeTheme
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LlmeApp(viewModel: LlmeViewModel) {
+    val context = LocalContext.current
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val ui by viewModel.uiState.collectAsStateWithLifecycle()
+    val processingState by ProcessingCoordinator.state.collectAsStateWithLifecycle()
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    LlmeTheme(darkTheme = prefs.darkTheme) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isTablet = maxWidth >= 600.dp
+
+            val screenTitle = when (ui.currentTab) {
+                AppTab.HOME -> stringResource(R.string.nav_home)
+                AppTab.WORKSPACE -> stringResource(R.string.nav_workspace)
+                AppTab.SETTINGS -> stringResource(R.string.nav_settings)
+            }
+
+            if (isTablet) {
+                Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+                    Row(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
+                        NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                            Spacer(Modifier.height(12.dp))
+                            NavigationRailItem(
+                                selected = ui.currentTab == AppTab.HOME,
+                                onClick = { viewModel.selectTab(AppTab.HOME) },
+                                icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
+                                label = { Text(stringResource(R.string.nav_home)) }
+                            )
+                            NavigationRailItem(
+                                selected = ui.currentTab == AppTab.WORKSPACE,
+                                onClick = { viewModel.selectTab(AppTab.WORKSPACE) },
+                                icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                                label = { Text(stringResource(R.string.nav_workspace)) }
+                            )
+                            NavigationRailItem(
+                                selected = ui.currentTab == AppTab.SETTINGS,
+                                onClick = { viewModel.selectTab(AppTab.SETTINGS) },
+                                icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                                label = { Text(stringResource(R.string.nav_settings)) }
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            ScreenHost(
+                                isTablet = true,
+                                darkTheme = prefs.darkTheme,
+                                prefs = prefs,
+                                ui = ui,
+                                viewModel = viewModel
+                            )
+                        }
+                    }
+                }
+            } else {
+                Scaffold(
+                    topBar = {
+                        TopAppBar(
+                            title = {
+                                Text(
+                                    text = "LLME · $screenTitle",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        )
+                    },
+                    bottomBar = {
+                        NavigationBar {
+                            NavigationBarItem(
+                                selected = ui.currentTab == AppTab.HOME,
+                                onClick = { viewModel.selectTab(AppTab.HOME) },
+                                icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
+                                label = { Text(stringResource(R.string.nav_home)) }
+                            )
+                            NavigationBarItem(
+                                selected = ui.currentTab == AppTab.WORKSPACE,
+                                onClick = { viewModel.selectTab(AppTab.WORKSPACE) },
+                                icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                                label = { Text(stringResource(R.string.nav_workspace)) }
+                            )
+                            NavigationBarItem(
+                                selected = ui.currentTab == AppTab.SETTINGS,
+                                onClick = { viewModel.selectTab(AppTab.SETTINGS) },
+                                icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                                label = { Text(stringResource(R.string.nav_settings)) }
+                            )
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.background
+                ) { innerPadding ->
+                    Box(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
+                        ScreenHost(
+                            isTablet = false,
+                            darkTheme = prefs.darkTheme,
+                            prefs = prefs,
+                            ui = ui,
+                            viewModel = viewModel
+                        )
+                    }
+                }
+            }
+
+            ui.saveSheet?.let { sheet ->
+                SaveAndProgressOverlay(
+                    isTablet = isTablet,
+                    sheetState = sheet,
+                    processingState = processingState,
+                    onUpdateFileName = viewModel::updateSaveFileName,
+                    onToggleRenameExisting = viewModel::updateRenameExistingCheckbox,
+                    onSelectLocationMode = viewModel::updateSaveLocationMode,
+                    onUpdateManualSubFolder = viewModel::updateManualSubFolder,
+                    onPickExternalTree = viewModel::setExternalFolderUri,
+                    onConfirmSave = viewModel::confirmAndStartSave,
+                    onInspectOutput = { outUri ->
+                        viewModel.dismissSaveSheet()
+                        viewModel.openMediaUri(outUri, switchToWorkspace = true)
+                    },
+                    onDismiss = viewModel::dismissSaveSheet
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScreenHost(
+    isTablet: Boolean,
+    darkTheme: Boolean,
+    prefs: com.llme.app.data.LlmePreferences,
+    ui: UiState,
+    viewModel: LlmeViewModel
+) {
+    when (ui.currentTab) {
+        AppTab.HOME -> HomeScreen(
+            isTablet = isTablet,
+            isOpeningFile = ui.isOpeningFile,
+            bannerMessage = ui.bannerMessage,
+            missingRecentUri = ui.missingRecentUri,
+            recentFiles = prefs.recentFiles,
+            onPickUri = { uri -> viewModel.openMediaUri(uri, switchToWorkspace = true) },
+            onClickRecent = viewModel::openRecentEntry,
+            onRemoveMissingRecent = viewModel::removeRecentEntry,
+            onDismissBanner = viewModel::clearBanner
+        )
+        AppTab.WORKSPACE -> WorkspaceScreen(
+            isTablet = isTablet,
+            darkTheme = darkTheme,
+            session = ui.activeSession,
+            subTab = ui.workspaceSubTab,
+            hideFolderPath = prefs.hideFolderPathOnExport,
+            remuxPreviewPlan = viewModel.previewRemuxOutputPlan(),
+            onSelectSubTab = viewModel::selectWorkspaceSubTab,
+            onToggleHideFolderPath = viewModel::setHideFolderPath,
+            onToggleTrack = viewModel::toggleTrackSelection,
+            onExtractTrack = viewModel::openExtractSaveDialog,
+            onSaveRemux = viewModel::openRemuxSaveDialog,
+            onGoHome = { viewModel.selectTab(AppTab.HOME) }
+        )
+        AppTab.SETTINGS -> SettingsScreen(
+            preferences = prefs,
+            engineVersion = ui.engineVersion,
+            onToggleDarkTheme = viewModel::setDarkTheme,
+            onSelectLanguage = viewModel::setLanguage
+        )
+    }
+}

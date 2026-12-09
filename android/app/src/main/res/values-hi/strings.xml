@@ -1,0 +1,69 @@
+<resources>
+    <string name="app_name">LLME</string>
+    <string name="app_full_name">लॉसलेस मीडिया एडिटर</string>
+    <string name="nav_home">होम</string>
+    <string name="nav_workspace">वर्कस्पेस</string>
+    <string name="nav_settings">सेटिंग्स</string>
+
+    <string name="select_media_title">मीडिया फ़ाइल चुनें</string>
+    <string name="select_media_subtitle">MKV, MP4, MOV, WebM, M4A, FLAC, Opus आदि सीधे ज़ीरो-कैश फ़ाइल डिस्क्रिप्टर से खोलें</string>
+    <string name="browse_files_btn">सिस्टम फ़ाइलें खोलें</string>
+    <string name="recent_files_title">हाल की फ़ाइलें</string>
+    <string name="recent_files_empty">अभी कोई हाल की फ़ाइल नहीं है। ट्रैक जांचने या निकालने के लिए कोई मीडिया फ़ाइल चुनें।</string>
+    <string name="missing_file_msg">यह फ़ाइल अब उपलब्ध नहीं है या हटा दी गई है।</string>
+    <string name="remove_entry">हटाएँ</string>
+
+    <string name="tab_mediainfo">मीडिया इन्फ़ो</string>
+    <string name="tab_track_manager">ट्रैक मैनेजर</string>
+    <string name="no_active_file">कोई मीडिया फ़ाइल खुली नहीं है। शुरू करने के लिए होम से फ़ाइल चुनें।</string>
+    <string name="go_home_btn">होम पर जाएँ</string>
+
+    <string name="copy_report">रिपोर्ट कॉपी करें</string>
+    <string name="share_report">शेयर करें</string>
+    <string name="hide_folder_path">फ़ोल्डर पाथ छिपाएँ</string>
+    <string name="copy_value">मान कॉपी करें</string>
+    <string name="copy_with_label">लेबल सहित कॉपी करें</string>
+    <string name="copied_toast">क्लिपबोर्ड पर कॉपी हो गया</string>
+
+    <string name="section_general">सामान्य जानकारी</string>
+    <string name="section_video">वीडियो</string>
+    <string name="section_audio">ऑडियो</string>
+    <string name="section_subtitles">सबटाइटल</string>
+    <string name="section_chapters_attachments">चैप्टर और अटैचमेंट</string>
+
+    <string name="extract_track">निकालें</string>
+    <string name="save_new_file">नई फ़ाइल सेव करें</string>
+    <string name="select_at_least_one">सेव करने के लिए कम से कम 1 ट्रैक चुनें</string>
+    <string name="no_change_hint">सभी ट्रैक मूल कंटेनर में रखे गए हैं (नई कॉपी बनेगी)।</string>
+
+    <string name="save_dialog_title">लॉसलेस आउटपुट सेव करें</string>
+    <string name="filename_label">फ़ाइल का नाम</string>
+    <string name="save_location_label">सेव करने की जगह</string>
+    <string name="loc_auto">ऑटो</string>
+    <string name="loc_manual">मैनुअल</string>
+    <string name="loc_external">अन्य फ़ोल्डर</string>
+    <string name="manual_subfolder_label">Manual के अंदर वैकल्पिक सब-फ़ोल्डर</string>
+    <string name="choose_external_folder">फ़ोल्डर चुनें</string>
+    <string name="duplicate_notice">इस नाम की फ़ाइल पहले से मौजूद है। नई फ़ाइल %1$s नाम से सेव होगी</string>
+    <string name="rename_existing_checkbox">मौजूदा फ़ाइल का नाम भी (1) करें</string>
+    <string name="storage_check_fmt">अनुमानित ज़रूरत: %1$s  ·  उपलब्ध: %2$s</string>
+    <string name="insufficient_space_err">चुनी गई जगह पर पर्याप्त खाली स्टोरेज नहीं है।</string>
+    <string name="cancel_btn">रद्द करें</string>
+    <string name="save_btn">सेव करें</string>
+
+    <string name="saving_title">लॉसलेस फ़ाइल सेव हो रही है…</string>
+    <string name="saved_success_title">लॉसलेस फ़ाइल सेव हो गई</string>
+    <string name="inspect_new_file">नई फ़ाइल जांचें</string>
+    <string name="done_btn">पूर्ण</string>
+
+    <string name="settings_appearance">दिखावट और भाषा</string>
+    <string name="dark_theme_title">डार्क थीम</string>
+    <string name="dark_theme_sub">मोनोक्रोम चारकोल रंग प्रणाली</string>
+    <string name="language_title">भाषा</string>
+    <string name="settings_storage">स्टोरेज और डायग्नोस्टिक्स</string>
+    <string name="default_output_title">डिफ़ॉल्ट आउटपुट फ़ोल्डर</string>
+    <string name="export_logs_title">डायग्नोस्टिक लॉग एक्सपोर्ट करें</string>
+    <string name="export_logs_sub">ऑफ़लाइन तकनीकी लॉग शेयर करें (कोई निजी फ़ाइल शामिल नहीं)</string>
+    <string name="about_title">LLME और ओपन-सोर्स लाइसेंस</string>
+    <string name="about_sub">वर्ज़न, कोर इंजन स्थिति और LGPL FFmpeg सूचना</string>
+</resources>

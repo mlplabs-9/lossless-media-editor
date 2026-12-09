@@ -95,6 +95,79 @@ mod tests {
     }
 
     #[test]
+    fn pcm_pgs_and_utf8_255_byte_limit() {
+        let long_hindi = "लद्दाख_".repeat(45);
+        let plan = resolve_duplicate_name(&[], &long_hindi, "mkv", true, true);
+        assert!(plan.target_filename.len() <= 255);
+        assert!(plan.target_filename.ends_with(".mkv"));
+
+        let pcm_track = TrackInfo {
+            stream_index: 1,
+            kind: TrackKind::Audio,
+            codec_name: "pcm_s16le".to_string(),
+            codec_long_name: "PCM".to_string(),
+            language: "eng".to_string(),
+            title: String::new(),
+            bitrate: 1_536_000,
+            is_default: false,
+            is_forced: false,
+            is_attached_pic: false,
+            width: 0,
+            height: 0,
+            sar_num: 1,
+            sar_den: 1,
+            fps: 0.0,
+            bit_depth: 0,
+            hdr_type: String::new(),
+            rotation: 0,
+            channels: 2,
+            channel_layout: "stereo".to_string(),
+            sample_rate: 48000,
+            is_bitmap_subtitle: false,
+        };
+        let pgs_track = TrackInfo {
+            stream_index: 2,
+            kind: TrackKind::Subtitle,
+            codec_name: "hdmv_pgs_subtitle".to_string(),
+            codec_long_name: "PGS".to_string(),
+            language: "hin".to_string(),
+            title: String::new(),
+            bitrate: 0,
+            is_default: false,
+            is_forced: false,
+            is_attached_pic: false,
+            width: 0,
+            height: 0,
+            sar_num: 1,
+            sar_den: 1,
+            fps: 0.0,
+            bit_depth: 0,
+            hdr_type: String::new(),
+            rotation: 0,
+            channels: 0,
+            channel_layout: String::new(),
+            sample_rate: 0,
+            is_bitmap_subtitle: true,
+        };
+        let info = MediaInfo {
+            file_name: format!("{long_hindi}.mkv"),
+            format_name: "matroska".to_string(),
+            format_long_name: "Matroska".to_string(),
+            duration_us: 10_000_000,
+            file_size: 10_000_000,
+            overall_bitrate: 8_000_000,
+            chapter_count: 0,
+            attachment_count: 0,
+            tracks: vec![pcm_track.clone(), pgs_track.clone()],
+        };
+        let wav_plan = plan_extract_output(&info, &pcm_track);
+        assert_eq!(wav_plan.extension, "wav");
+        assert!(wav_plan.base_name.len() + 5 <= 255);
+        let sup_plan = plan_extract_output(&info, &pgs_track);
+        assert_eq!(sup_plan.extension, "sup");
+    }
+
+    #[test]
     fn hide_folder_path_toggle_redacts_complete_path() {
         let info = MediaInfo {
             file_name: "demo.mkv".to_string(),

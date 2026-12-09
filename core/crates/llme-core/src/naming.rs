@@ -37,7 +37,34 @@ fn is_mp4_compatible(track: &TrackInfo) -> bool {
     )
 }
 
+pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    s[..end].trim_end().to_string()
+}
+
+fn build_safe_base(stem: &str, suffix: &str, ext: &str) -> String {
+    // Reserve space for suffix, extension, and duplicate tag like " (999)" within 255 UTF-8 bytes
+    let reserve = suffix.len() + ext.len() + 10;
+    let max_stem = 255usize.saturating_sub(reserve).max(16);
+    let trimmed_stem = truncate_utf8_bytes(&sanitize_filename(stem), max_stem);
+    let safe_stem = if trimmed_stem.is_empty() { "output" } else { &trimmed_stem };
+    format!("{safe_stem}{suffix}")
+}
+
 fn single_audio_container(codec: &str) -> (&'static str, &'static str) {
+    if codec.starts_with("pcm_") {
+        return ("wav", "wav");
+    }
     match codec {
         "aac" | "alac" => ("m4a", "mp4"),
         "mp3" => ("mp3", "mp3"),
@@ -53,13 +80,14 @@ fn single_subtitle_container(codec: &str) -> (&'static str, &'static str) {
         "subrip" | "srt" | "mov_text" | "text" => ("srt", "srt"),
         "ass" | "ssa" => ("ass", "ass"),
         "webvtt" => ("vtt", "webvtt"),
+        "hdmv_pgs_subtitle" | "pgssub" => ("sup", "sup"),
         _ => ("mks", "matroska"),
     }
 }
 
 pub fn plan_remux_output(info: &MediaInfo, keep_indices: &[i32]) -> OutputPlan {
     let (stem, in_ext) = file_stem_and_ext(&info.file_name);
-    let base_name = format!("{}_llme", sanitize_filename(&stem));
+    let base_name = build_safe_base(&stem, "_llme", "mkv");
 
     let kept: Vec<&TrackInfo> = keep_indices
         .iter()
@@ -146,7 +174,7 @@ pub fn plan_extract_output(info: &MediaInfo, track: &TrackInfo) -> OutputPlan {
                 ("mkv", "matroska")
             };
             OutputPlan {
-                base_name: format!("{clean_stem}_video{kind_ord}"),
+                base_name: build_safe_base(&clean_stem, &format!("_video{kind_ord}"), ext),
                 extension: ext.to_string(),
                 muxer_format: fmt.to_string(),
                 auto_folder: OutputFolder::Videos,
@@ -155,7 +183,7 @@ pub fn plan_extract_output(info: &MediaInfo, track: &TrackInfo) -> OutputPlan {
         TrackKind::Audio => {
             let (ext, fmt) = single_audio_container(&track.codec_name);
             OutputPlan {
-                base_name: format!("{clean_stem}_audio{kind_ord}{lang}"),
+                base_name: build_safe_base(&clean_stem, &format!("_audio{kind_ord}{lang}"), ext),
                 extension: ext.to_string(),
                 muxer_format: fmt.to_string(),
                 auto_folder: OutputFolder::Audio,
@@ -164,7 +192,7 @@ pub fn plan_extract_output(info: &MediaInfo, track: &TrackInfo) -> OutputPlan {
         TrackKind::Subtitle => {
             let (ext, fmt) = single_subtitle_container(&track.codec_name);
             OutputPlan {
-                base_name: format!("{clean_stem}_sub{kind_ord}{lang}"),
+                base_name: build_safe_base(&clean_stem, &format!("_sub{kind_ord}{lang}"), ext),
                 extension: ext.to_string(),
                 muxer_format: fmt.to_string(),
                 auto_folder: OutputFolder::Subtitles,
@@ -192,8 +220,9 @@ pub fn resolve_duplicate_name(
     rename_existing_to_1: bool,
     can_rename_existing: bool,
 ) -> DuplicatePlan {
-    let clean = sanitize_filename(base_name);
-    let ext = extension.trim_start_matches('.').to_lowercase();
+    let ext_clean = extension.trim_start_matches('.').to_lowercase();
+    let clean = truncate_utf8_bytes(&sanitize_filename(base_name), 255usize.saturating_sub(ext_clean.len() + 10).max(16));
+    let ext = ext_clean;
     let lower_set: HashSet<String> = existing_names.iter().map(|s| s.to_lowercase()).collect();
 
     let fmt_plain = |b: &str| {

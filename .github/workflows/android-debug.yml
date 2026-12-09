@@ -85,14 +85,20 @@ jobs:
             cargo run -p llme-ffi --features bindgen-cli --bin uniffi-bindgen --               generate               --library target/aarch64-linux-android/release/libllme_ffi.so               --language kotlin               --config crates/llme-ffi/uniffi.toml               --out-dir ../android/app/src/main/java
           )
 
+          rm -rf android/app/src/main/jniLibs/arm64-v8a
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
-          cp -L "$HOME/ffmpeg-android-arm64/lib/"lib*-*.so android/app/src/main/jniLibs/arm64-v8a/
-          cp core/target/aarch64-linux-android/release/libllme_ffi.so android/app/src/main/jniLibs/arm64-v8a/
+          cp -L "$HOME/ffmpeg-android-arm64/lib/libavutil.so" android/app/src/main/jniLibs/arm64-v8a/libavutil.so
+          cp -L "$HOME/ffmpeg-android-arm64/lib/libavcodec.so" android/app/src/main/jniLibs/arm64-v8a/libavcodec.so
+          cp -L "$HOME/ffmpeg-android-arm64/lib/libavformat.so" android/app/src/main/jniLibs/arm64-v8a/libavformat.so
+          cp core/target/aarch64-linux-android/release/libllme_ffi.so android/app/src/main/jniLibs/arm64-v8a/libllme_ffi.so
 
           echo "=== Staged arm64-v8a .so sizes ==="
           ls -lh android/app/src/main/jniLibs/arm64-v8a/
-          echo "=== libllme_ffi.so DT_NEEDED ==="
-          readelf -d android/app/src/main/jniLibs/arm64-v8a/libllme_ffi.so | grep NEEDED
+          echo "=== Verify SONAME & NEEDED ==="
+          for f in android/app/src/main/jniLibs/arm64-v8a/*.so; do
+            echo "--- $(basename "$f") ---"
+            readelf -d "$f" | grep -E "SONAME|NEEDED" || true
+          done
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5

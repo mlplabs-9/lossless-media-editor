@@ -20,7 +20,7 @@ jobs:
       - name: Install host FFmpeg headers (for uniffi-bindgen host build)
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libavformat-dev libavcodec-dev libavutil-dev xz-utils make
+          sudo apt-get install -y pkg-config libavformat-dev libavcodec-dev libavutil-dev xz-utils make binutils
 
       - name: Set up Rust toolchain (host + aarch64-linux-android)
         uses: dtolnay/rust-toolchain@stable
@@ -32,9 +32,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/ffmpeg-android-arm64
-          key: ffmpeg-${{ env.FFMPEG_VERSION }}-android-arm64-lgpl-v1
+          key: ffmpeg-${{ env.FFMPEG_VERSION }}-android-arm64-lgpl-v2
 
-      - name: Build thin LGPL FFmpeg for Android arm64-v8a (demux/mux/parsers/bsfs only)
+      - name: Build thin LGPL FFmpeg for Android arm64-v8a (Android-safe .so SONAMEs)
         if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -49,6 +49,13 @@ jobs:
           cd "ffmpeg-${FFMPEG_VERSION}"
 
           ./configure             --prefix="$PREFIX"             --target-os=android             --arch=aarch64             --cpu=armv8-a             --enable-cross-compile             --cc="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang"             --cxx="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang++"             --ar="$TOOLCHAIN/bin/llvm-ar"             --nm="$TOOLCHAIN/bin/llvm-nm"             --ranlib="$TOOLCHAIN/bin/llvm-ranlib"             --strip="$TOOLCHAIN/bin/llvm-strip"             --sysroot="$TOOLCHAIN/sysroot"             --extra-cflags="-O2 -fPIC"             --extra-ldflags="-Wl,-z,max-page-size=16384"             --enable-shared             --disable-static             --disable-gpl             --disable-nonfree             --disable-programs             --disable-doc             --disable-debug             --disable-asm             --disable-avdevice             --disable-avfilter             --disable-swresample             --disable-swscale             --disable-network             --disable-everything             --enable-avcodec             --enable-avformat             --enable-avutil             --enable-demuxers             --enable-muxers             --enable-parsers             --enable-bsfs             --enable-protocol=file             --enable-zlib
+
+          cat << 'MAKEOF' >> ffbuild/config.mak
+          SLIBNAME_WITH_MAJOR=$(SLIBPREF)$(FULLNAME)-$(LIBMAJOR)$(SLIBSUF)
+          SLIBNAME_WITH_VERSION=$(SLIBNAME_WITH_MAJOR)
+          SLIB_INSTALL_NAME=$(SLIBNAME_WITH_MAJOR)
+          SLIB_INSTALL_LINKS=$(SLIBNAME)
+          MAKEOF
 
           make -j"$(nproc)"
           make install
@@ -73,16 +80,19 @@ jobs:
       - name: Generate Kotlin UniFFI bindings & stage jniLibs
         run: |
           set -euo pipefail
-          cargo run --manifest-path core/Cargo.toml --features bindgen-cli --bin uniffi-bindgen --             generate             --library core/target/aarch64-linux-android/release/libllme_ffi.so             --language kotlin             --config core/crates/llme-ffi/uniffi.toml             --out-dir android/app/src/main/java
+          (
+            cd core
+            cargo run -p llme-ffi --features bindgen-cli --bin uniffi-bindgen --               generate               --library target/aarch64-linux-android/release/libllme_ffi.so               --language kotlin               --config crates/llme-ffi/uniffi.toml               --out-dir ../android/app/src/main/java
+          )
 
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
-          cp "$HOME/ffmpeg-android-arm64/lib/libavutil.so" android/app/src/main/jniLibs/arm64-v8a/
-          cp "$HOME/ffmpeg-android-arm64/lib/libavcodec.so" android/app/src/main/jniLibs/arm64-v8a/
-          cp "$HOME/ffmpeg-android-arm64/lib/libavformat.so" android/app/src/main/jniLibs/arm64-v8a/
+          cp -L "$HOME/ffmpeg-android-arm64/lib/"lib*-*.so android/app/src/main/jniLibs/arm64-v8a/
           cp core/target/aarch64-linux-android/release/libllme_ffi.so android/app/src/main/jniLibs/arm64-v8a/
 
-          echo "=== Native .so sizes (arm64-v8a) ==="
+          echo "=== Staged arm64-v8a .so sizes ==="
           ls -lh android/app/src/main/jniLibs/arm64-v8a/
+          echo "=== libllme_ffi.so DT_NEEDED ==="
+          readelf -d android/app/src/main/jniLibs/arm64-v8a/libllme_ffi.so | grep NEEDED
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5

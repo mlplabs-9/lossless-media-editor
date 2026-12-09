@@ -13,9 +13,6 @@ object LlmeNative {
         if (loaded) return
         synchronized(this) {
             if (loaded) return
-            System.loadLibrary("avutil")
-            System.loadLibrary("avcodec")
-            System.loadLibrary("avformat")
             System.loadLibrary("llme_ffi")
             loaded = true
         }

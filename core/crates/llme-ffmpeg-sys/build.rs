@@ -14,13 +14,15 @@ fn main() {
         .warnings(true)
         .flag_if_supported("-Wno-unused-parameter");
 
-    if let (Ok(inc), Ok(lib)) = (env::var("FFMPEG_INCLUDE_DIR"), env::var("FFMPEG_LIB_DIR")) {
-        build.include(PathBuf::from(inc));
-        println!("cargo:rustc-link-search=native={lib}");
-        println!("cargo:rustc-link-lib=avformat");
-        println!("cargo:rustc-link-lib=avcodec");
-        println!("cargo:rustc-link-lib=avutil");
-    } else {
+    let custom_ffmpeg = match (env::var("FFMPEG_INCLUDE_DIR"), env::var("FFMPEG_LIB_DIR")) {
+        (Ok(inc), Ok(lib)) if !inc.is_empty() && !lib.is_empty() => {
+            build.include(PathBuf::from(&inc));
+            Some(lib)
+        }
+        _ => None,
+    };
+
+    if custom_ffmpeg.is_none() {
         for lib_name in ["libavformat", "libavcodec", "libavutil"] {
             let lib = pkg_config::Config::new()
                 .probe(lib_name)
@@ -32,4 +34,11 @@ fn main() {
     }
 
     build.compile("llme_ffmpeg_shim");
+
+    if let Some(lib_dir) = custom_ffmpeg {
+        println!("cargo:rustc-link-search=native={lib_dir}");
+        println!("cargo:rustc-link-lib=avformat");
+        println!("cargo:rustc-link-lib=avcodec");
+        println!("cargo:rustc-link-lib=avutil");
+    }
 }

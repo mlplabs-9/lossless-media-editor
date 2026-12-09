@@ -23,3 +23,7 @@ keystore.properties
 # OS / Editor clutter
 .DS_Store
 Thumbs.db
+
+# Generated native bridge artifacts (built in CI)
+android/app/src/main/jniLibs/
+android/app/src/main/java/com/llme/bridge/

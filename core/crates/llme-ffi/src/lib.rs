@@ -1,0 +1,441 @@
+use llme_core::{
+    CancelToken, DuplicatePlan, LlmeError, MediaInfo, OutputFolder, OutputPlan, ProgressUpdate,
+    RemuxRequest, RemuxStats, TrackInfo, TrackKind,
+};
+use std::sync::Arc;
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum FfiLlmeError {
+    #[error("Invalid argument: {msg}")]
+    InvalidArgument { msg: String },
+    #[error("Invalid or corrupted media file: {msg}")]
+    InvalidMedia { msg: String },
+    #[error("Unsupported track/container combination: {msg}")]
+    UnsupportedContainer { msg: String },
+    #[error("Operation cancelled by user")]
+    Cancelled,
+    #[error("Not enough storage space: {msg}")]
+    NotEnoughSpace { msg: String },
+    #[error("File I/O error: {msg}")]
+    IoError { msg: String },
+    #[error("Media engine error: {msg}")]
+    EngineError { msg: String },
+}
+
+impl From<LlmeError> for FfiLlmeError {
+    fn from(e: LlmeError) -> Self {
+        match e {
+            LlmeError::InvalidArgument(msg) => Self::InvalidArgument { msg },
+            LlmeError::InvalidMedia(msg) => Self::InvalidMedia { msg },
+            LlmeError::UnsupportedContainer(msg) => Self::UnsupportedContainer { msg },
+            LlmeError::Cancelled => Self::Cancelled,
+            LlmeError::NotEnoughSpace(msg) => Self::NotEnoughSpace { msg },
+            LlmeError::IoError(msg) => Self::IoError { msg },
+            LlmeError::EngineError(msg) => Self::EngineError { msg },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTrackKind {
+    Video,
+    Audio,
+    Subtitle,
+    Attachment,
+    Data,
+    Unknown,
+}
+
+impl From<TrackKind> for FfiTrackKind {
+    fn from(k: TrackKind) -> Self {
+        match k {
+            TrackKind::Video => Self::Video,
+            TrackKind::Audio => Self::Audio,
+            TrackKind::Subtitle => Self::Subtitle,
+            TrackKind::Attachment => Self::Attachment,
+            TrackKind::Data => Self::Data,
+            TrackKind::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<FfiTrackKind> for TrackKind {
+    fn from(k: FfiTrackKind) -> Self {
+        match k {
+            FfiTrackKind::Video => Self::Video,
+            FfiTrackKind::Audio => Self::Audio,
+            FfiTrackKind::Subtitle => Self::Subtitle,
+            FfiTrackKind::Attachment => Self::Attachment,
+            FfiTrackKind::Data => Self::Data,
+            FfiTrackKind::Unknown => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiTrackInfo {
+    pub stream_index: i32,
+    pub kind: FfiTrackKind,
+    pub codec_name: String,
+    pub codec_long_name: String,
+    pub language: String,
+    pub title: String,
+    pub bitrate: i64,
+    pub is_default: bool,
+    pub is_forced: bool,
+    pub is_attached_pic: bool,
+    pub width: i32,
+    pub height: i32,
+    pub sar_num: i32,
+    pub sar_den: i32,
+    pub fps: f64,
+    pub bit_depth: i32,
+    pub hdr_type: String,
+    pub rotation: i32,
+    pub channels: i32,
+    pub channel_layout: String,
+    pub sample_rate: i32,
+    pub is_bitmap_subtitle: bool,
+}
+
+impl From<TrackInfo> for FfiTrackInfo {
+    fn from(t: TrackInfo) -> Self {
+        Self {
+            stream_index: t.stream_index,
+            kind: t.kind.into(),
+            codec_name: t.codec_name,
+            codec_long_name: t.codec_long_name,
+            language: t.language,
+            title: t.title,
+            bitrate: t.bitrate,
+            is_default: t.is_default,
+            is_forced: t.is_forced,
+            is_attached_pic: t.is_attached_pic,
+            width: t.width,
+            height: t.height,
+            sar_num: t.sar_num,
+            sar_den: t.sar_den,
+            fps: t.fps,
+            bit_depth: t.bit_depth,
+            hdr_type: t.hdr_type,
+            rotation: t.rotation,
+            channels: t.channels,
+            channel_layout: t.channel_layout,
+            sample_rate: t.sample_rate,
+            is_bitmap_subtitle: t.is_bitmap_subtitle,
+        }
+    }
+}
+
+impl From<FfiTrackInfo> for TrackInfo {
+    fn from(t: FfiTrackInfo) -> Self {
+        Self {
+            stream_index: t.stream_index,
+            kind: t.kind.into(),
+            codec_name: t.codec_name,
+            codec_long_name: t.codec_long_name,
+            language: t.language,
+            title: t.title,
+            bitrate: t.bitrate,
+            is_default: t.is_default,
+            is_forced: t.is_forced,
+            is_attached_pic: t.is_attached_pic,
+            width: t.width,
+            height: t.height,
+            sar_num: t.sar_num,
+            sar_den: t.sar_den,
+            fps: t.fps,
+            bit_depth: t.bit_depth,
+            hdr_type: t.hdr_type,
+            rotation: t.rotation,
+            channels: t.channels,
+            channel_layout: t.channel_layout,
+            sample_rate: t.sample_rate,
+            is_bitmap_subtitle: t.is_bitmap_subtitle,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiMediaInfo {
+    pub file_name: String,
+    pub format_name: String,
+    pub format_long_name: String,
+    pub duration_us: i64,
+    pub file_size: i64,
+    pub overall_bitrate: i64,
+    pub chapter_count: i32,
+    pub attachment_count: i32,
+    pub tracks: Vec<FfiTrackInfo>,
+}
+
+impl From<MediaInfo> for FfiMediaInfo {
+    fn from(m: MediaInfo) -> Self {
+        Self {
+            file_name: m.file_name,
+            format_name: m.format_name,
+            format_long_name: m.format_long_name,
+            duration_us: m.duration_us,
+            file_size: m.file_size,
+            overall_bitrate: m.overall_bitrate,
+            chapter_count: m.chapter_count,
+            attachment_count: m.attachment_count,
+            tracks: m.tracks.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<FfiMediaInfo> for MediaInfo {
+    fn from(m: FfiMediaInfo) -> Self {
+        Self {
+            file_name: m.file_name,
+            format_name: m.format_name,
+            format_long_name: m.format_long_name,
+            duration_us: m.duration_us,
+            file_size: m.file_size,
+            overall_bitrate: m.overall_bitrate,
+            chapter_count: m.chapter_count,
+            attachment_count: m.attachment_count,
+            tracks: m.tracks.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiOutputFolder {
+    Videos,
+    Audio,
+    Subtitles,
+    Manual,
+}
+
+impl From<OutputFolder> for FfiOutputFolder {
+    fn from(f: OutputFolder) -> Self {
+        match f {
+            OutputFolder::Videos => Self::Videos,
+            OutputFolder::Audio => Self::Audio,
+            OutputFolder::Subtitles => Self::Subtitles,
+            OutputFolder::Manual => Self::Manual,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiOutputPlan {
+    pub base_name: String,
+    pub extension: String,
+    pub muxer_format: String,
+    pub auto_folder: FfiOutputFolder,
+}
+
+impl From<OutputPlan> for FfiOutputPlan {
+    fn from(p: OutputPlan) -> Self {
+        Self {
+            base_name: p.base_name,
+            extension: p.extension,
+            muxer_format: p.muxer_format,
+            auto_folder: p.auto_folder.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiDuplicatePlan {
+    pub target_filename: String,
+    pub show_rename_checkbox: bool,
+    pub rename_existing_to: Option<String>,
+}
+
+impl From<DuplicatePlan> for FfiDuplicatePlan {
+    fn from(p: DuplicatePlan) -> Self {
+        Self {
+            target_filename: p.target_filename,
+            show_rename_checkbox: p.show_rename_checkbox,
+            rename_existing_to: p.rename_existing_to,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiRemuxRequest {
+    pub input_fd: i32,
+    pub input_hint: String,
+    pub output_fd: i32,
+    pub output_format: Option<String>,
+    pub output_hint: String,
+    pub keep_indices: Vec<i32>,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct FfiProgressUpdate {
+    pub progress_pct: f64,
+    pub bytes_written: u64,
+    pub packets_copied: u64,
+}
+
+impl From<ProgressUpdate> for FfiProgressUpdate {
+    fn from(p: ProgressUpdate) -> Self {
+        Self {
+            progress_pct: p.progress_pct,
+            bytes_written: p.bytes_written,
+            packets_copied: p.packets_copied,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct FfiRemuxStats {
+    pub bytes_written: u64,
+    pub packets_copied: u64,
+}
+
+impl From<RemuxStats> for FfiRemuxStats {
+    fn from(s: RemuxStats) -> Self {
+        Self {
+            bytes_written: s.bytes_written,
+            packets_copied: s.packets_copied,
+        }
+    }
+}
+
+#[uniffi::export(callback_interface)]
+pub trait LlmeProgressCallback: Send + Sync {
+    fn on_progress(&self, update: FfiProgressUpdate);
+}
+
+#[derive(uniffi::Object)]
+pub struct LlmeCancelHandle {
+    inner: CancelToken,
+}
+
+#[uniffi::export]
+impl LlmeCancelHandle {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: CancelToken::new(),
+        })
+    }
+
+    pub fn cancel(&self) {
+        self.inner.cancel();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.is_cancelled()
+    }
+}
+
+#[uniffi::export]
+pub fn llme_engine_version() -> String {
+    format!("{} (FFmpeg {})", env!("CARGO_PKG_VERSION"), llme_core::ffmpeg_version())
+}
+
+#[uniffi::export]
+pub fn llme_inspect_fd(input_fd: i32, filename_hint: String) -> Result<FfiMediaInfo, FfiLlmeError> {
+    llme_core::inspect_fd(input_fd, &filename_hint)
+        .map(Into::into)
+        .map_err(Into::into)
+}
+
+#[uniffi::export]
+pub fn llme_remux_fd(
+    req: FfiRemuxRequest,
+    cancel: Option<Arc<LlmeCancelHandle>>,
+    callback: Option<Box<dyn LlmeProgressCallback>>,
+) -> Result<FfiRemuxStats, FfiLlmeError> {
+    let core_req = RemuxRequest {
+        input_fd: req.input_fd,
+        input_hint: &req.input_hint,
+        output_fd: req.output_fd,
+        output_format: req.output_format.as_deref(),
+        output_hint: &req.output_hint,
+        keep_indices: &req.keep_indices,
+    };
+    let token_ref = cancel.as_deref().map(|c| &c.inner);
+
+    llme_core::remux_fd(&core_req, token_ref, |upd| {
+        if let Some(ref cb) = callback {
+            cb.on_progress(upd.into());
+        }
+    })
+    .map(Into::into)
+    .map_err(Into::into)
+}
+
+#[uniffi::export]
+pub fn llme_plan_remux_output(info: FfiMediaInfo, keep_indices: Vec<i32>) -> FfiOutputPlan {
+    let core_info: MediaInfo = info.into();
+    llme_core::plan_remux_output(&core_info, &keep_indices).into()
+}
+
+#[uniffi::export]
+pub fn llme_plan_extract_output(info: FfiMediaInfo, track: FfiTrackInfo) -> FfiOutputPlan {
+    let core_info: MediaInfo = info.into();
+    let core_track: TrackInfo = track.into();
+    llme_core::plan_extract_output(&core_info, &core_track).into()
+}
+
+#[uniffi::export]
+pub fn llme_resolve_duplicate_name(
+    existing_names: Vec<String>,
+    base_name: String,
+    extension: String,
+    rename_existing_to_1: bool,
+    can_rename_existing: bool,
+) -> FfiDuplicatePlan {
+    llme_core::resolve_duplicate_name(
+        &existing_names,
+        &base_name,
+        &extension,
+        rename_existing_to_1,
+        can_rename_existing,
+    )
+    .into()
+}
+
+#[uniffi::export]
+pub fn llme_format_mediainfo_report(
+    info: FfiMediaInfo,
+    full_path: Option<String>,
+    hide_folder_path: bool,
+) -> String {
+    let core_info: MediaInfo = info.into();
+    llme_core::format_mediainfo_report(&core_info, full_path.as_deref(), hide_folder_path)
+}
+
+#[uniffi::export]
+pub fn llme_sanitize_filename(raw: String) -> String {
+    llme_core::sanitize_filename(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffi_version_and_cancel_handle_work() {
+        let ver = llme_engine_version();
+        assert!(ver.contains("FFmpeg"));
+        let handle = LlmeCancelHandle::new();
+        assert!(!handle.is_cancelled());
+        handle.cancel();
+        assert!(handle.is_cancelled());
+    }
+
+    #[test]
+    fn ffi_duplicate_bridge_preserves_rules() {
+        let plan = llme_resolve_duplicate_name(
+            vec!["clip_llme.mkv".to_string()],
+            "clip_llme".to_string(),
+            "mkv".to_string(),
+            false,
+            true,
+        );
+        assert_eq!(plan.target_filename, "clip_llme (2).mkv");
+        assert!(plan.show_rename_checkbox);
+        assert_eq!(plan.rename_existing_to, None);
+    }
+}

@@ -24,7 +24,7 @@ fn generate_multitrack_mkv(dir: &Path, filename: &str) -> PathBuf {
     let out_mkv = dir.join(filename);
     let status = Command::new("ffmpeg")
         .args([
-            "-y", "-hide_banner", "-loglevel", "error",
+            "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
             "-f", "lavfi", "-i", "testsrc=duration=6:size=640x360:rate=30",
             "-f", "lavfi", "-i", "sine=frequency=440:duration=6:sample_rate=48000",
             "-f", "lavfi", "-i", "sine=frequency=880:duration=6:sample_rate=48000",

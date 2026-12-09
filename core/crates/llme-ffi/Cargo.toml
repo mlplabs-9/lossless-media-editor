@@ -1,0 +1,22 @@
+[package]
+name = "llme-ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+name = "llme_ffi"
+
+[features]
+default = []
+bindgen-cli = ["uniffi/cli"]
+
+[dependencies]
+llme-core = { path = "../llme-core" }
+thiserror = "2.0"
+uniffi = "0.28"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen-cli"]

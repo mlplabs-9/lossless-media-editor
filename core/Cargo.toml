@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/llme-ffmpeg-sys",
     "crates/llme-core",
+    "crates/llme-ffi",
     "crates/llme-cli",
 ]
 

@@ -250,6 +250,8 @@ object StorageManager {
         context: Context,
         destination: SaveDestination,
         targetFilename: String,
+        baseName: String,
+        extension: String,
         mimeType: String
     ): PreparedOutput {
         return when (destination.mode) {
@@ -274,14 +276,56 @@ object StorageManager {
             SaveLocationMode.AUTO, SaveLocationMode.MANUAL -> {
                 val relDir = "${Environment.DIRECTORY_DOWNLOADS}/${destination.relativeSubPath()}"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val cv = ContentValues().apply {
-                        put(MediaStore.MediaColumns.DISPLAY_NAME, targetFilename)
-                        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, "$relDir/")
-                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    val cleanBase = baseName.ifBlank {
+                        targetFilename.substringBeforeLast('.', targetFilename)
                     }
-                    val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
-                        ?: error("Could not allocate MediaStore output file")
+                    val cleanExt = extension.trimStart('.').lowercase()
+
+                    fun tryInsertWithoutCollision(candidate: String): Pair<Uri, String>? {
+                        val cv = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, candidate)
+                            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, "$relDir/")
+                            put(MediaStore.MediaColumns.IS_PENDING, 1)
+                        }
+                        val inserted = context.contentResolver.insert(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            cv
+                        ) ?: error("Could not allocate MediaStore output file")
+
+                        val assigned = queryDisplayName(context, inserted)
+                        val isExactOrAppendedExt = assigned.equals(candidate, ignoreCase = true) ||
+                            assigned.startsWith("$candidate.", ignoreCase = true)
+                        if (isExactOrAppendedExt) {
+                            return inserted to assigned
+                        }
+                        runCatching { context.contentResolver.delete(inserted, null, null) }
+                        return null
+                    }
+
+                    var allocated = tryInsertWithoutCollision(targetFilename)
+                    if (allocated == null) {
+                        for (n in 2..999) {
+                            val candidate = if (cleanExt.isEmpty()) {
+                                "$cleanBase ($n)"
+                            } else {
+                                "$cleanBase ($n).$cleanExt"
+                            }
+                            if (candidate.equals(targetFilename, ignoreCase = true)) continue
+                            val hit = tryInsertWithoutCollision(candidate)
+                            if (hit != null) {
+                                allocated = hit
+                                DiagnosticLogger.log(
+                                    context,
+                                    TAG,
+                                    "Scoped Storage hidden collision on $targetFilename -> allocated ${hit.second}"
+                                )
+                                break
+                            }
+                        }
+                    }
+
+                    val (uri, finalName) = allocated ?: error("Could not allocate unique output filename")
                     val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
                         ?: run {
                             context.contentResolver.delete(uri, null, null)
@@ -290,8 +334,8 @@ object StorageManager {
                     PreparedOutput(
                         uri = uri,
                         pfd = pfd,
-                        displayName = targetFilename,
-                        displayPath = "Download/${destination.relativeSubPath()}/$targetFilename",
+                        displayName = finalName,
+                        displayPath = "Download/${destination.relativeSubPath()}/$finalName",
                         isMediaStorePending = true
                     )
                 } else {

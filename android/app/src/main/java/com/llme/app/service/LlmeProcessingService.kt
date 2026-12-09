@@ -43,6 +43,7 @@ data class ProcessingJobConfig(
     val keepIndices: List<Int>,
     val muxerFormat: String,
     val extension: String,
+    val baseName: String,
     val targetFilename: String,
     val existingToRenameFrom: String?,
     val existingToRenameTo: String?,
@@ -208,8 +209,27 @@ class LlmeProcessingService : Service() {
             val inPfd = contentResolver.openFileDescriptor(config.inputUri, "r")
                 ?: error("Unable to open source media file")
             val mime = StorageManager.mimeForExtension(config.extension)
-            prepared = StorageManager.prepareOutputFile(this, config.destination, config.targetFilename, mime)
+            prepared = StorageManager.prepareOutputFile(
+                context = this,
+                destination = config.destination,
+                targetFilename = config.targetFilename,
+                baseName = config.baseName,
+                extension = config.extension,
+                mimeType = mime
+            )
             val outObj = prepared
+            ProcessingCoordinator.updateState(
+                ProcessingState.Running(
+                    targetFilename = outObj.displayName,
+                    displayPath = outObj.displayPath,
+                    progressPct = 0.0,
+                    bytesWritten = 0L,
+                    estimatedTotalBytes = config.estimatedOutputBytes,
+                    speedBytesPerSec = 0.0,
+                    etaSeconds = null,
+                    packetsCopied = 0L
+                )
+            )
 
             val stats = inPfd.use { srcFd ->
                 val req = FfiRemuxRequest(

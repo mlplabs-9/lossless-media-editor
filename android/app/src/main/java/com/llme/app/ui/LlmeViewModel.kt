@@ -399,6 +399,7 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             keepIndices = sheet.keepIndices,
             muxerFormat = sheet.muxerFormat,
             extension = sheet.extension,
+            baseName = cleanBase,
             targetFilename = finalDup.targetFilename,
             existingToRenameFrom = if (finalDup.renameExistingTo != null) plainExistingName else null,
             existingToRenameTo = finalDup.renameExistingTo,

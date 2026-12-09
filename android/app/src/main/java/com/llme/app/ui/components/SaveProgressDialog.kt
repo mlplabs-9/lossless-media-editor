@@ -72,8 +72,10 @@ fun SaveAndProgressOverlay(
             }
         }
     } else {
+        val modalSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { if (canDismiss) onDismiss() },
+            sheetState = modalSheetState,
             containerColor = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
@@ -113,7 +115,10 @@ private fun SaveAndProgressBody(
 
     Column(
         modifier = Modifier
-            .padding(horizontal = 22.dp, vertical = 18.dp)
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(start = 22.dp, end = 22.dp, top = 8.dp, bottom = 24.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {

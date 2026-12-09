@@ -5,17 +5,24 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,6 +46,12 @@ fun LlmeApp(viewModel: LlmeViewModel) {
         ActivityResultContracts.RequestPermission()
     ) { }
 
+    val quickFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.openMediaUri(uri, switchToWorkspace = true)
+    }
+
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -55,59 +68,121 @@ fun LlmeApp(viewModel: LlmeViewModel) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isTablet = maxWidth >= 600.dp
 
-            val screenTitle = when (ui.currentTab) {
-                AppTab.HOME -> stringResource(R.string.nav_home)
-                AppTab.WORKSPACE -> stringResource(R.string.nav_workspace)
+            val headerTitle = when (ui.currentTab) {
+                AppTab.HOME -> stringResource(R.string.app_name)
+                AppTab.WORKSPACE -> ui.activeSession?.info?.fileName ?: stringResource(R.string.nav_workspace)
                 AppTab.SETTINGS -> stringResource(R.string.nav_settings)
+            }
+
+            val topBar: @Composable () -> Unit = {
+                Column {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_llme_logo),
+                                    contentDescription = "LLME",
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                                Text(
+                                    text = headerTitle,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        },
+                        actions = {
+                            if (ui.currentTab == AppTab.WORKSPACE && ui.activeSession != null) {
+                                val openPicker = {
+                                    quickFilePicker.launch(
+                                        arrayOf("*/*", "video/*", "audio/*", "application/octet-stream")
+                                    )
+                                }
+                                if (isTablet) {
+                                    FilledTonalButton(
+                                        onClick = openPicker,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.padding(end = 12.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.FolderOpen,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(stringResource(R.string.select_media_title))
+                                    }
+                                } else {
+                                    IconButton(onClick = openPicker) {
+                                        Icon(
+                                            Icons.Rounded.FolderOpen,
+                                            contentDescription = stringResource(R.string.select_media_title)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
             }
 
             if (isTablet) {
                 Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-                    Row(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
-                        NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
-                            Spacer(Modifier.height(12.dp))
-                            NavigationRailItem(
-                                selected = ui.currentTab == AppTab.HOME,
-                                onClick = { viewModel.selectTab(AppTab.HOME) },
-                                icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
-                                label = { Text(stringResource(R.string.nav_home)) }
-                            )
-                            NavigationRailItem(
-                                selected = ui.currentTab == AppTab.WORKSPACE,
-                                onClick = { viewModel.selectTab(AppTab.WORKSPACE) },
-                                icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
-                                label = { Text(stringResource(R.string.nav_workspace)) }
-                            )
-                            NavigationRailItem(
-                                selected = ui.currentTab == AppTab.SETTINGS,
-                                onClick = { viewModel.selectTab(AppTab.SETTINGS) },
-                                icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                                label = { Text(stringResource(R.string.nav_settings)) }
-                            )
-                        }
-                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            ScreenHost(
-                                isTablet = true,
-                                darkTheme = prefs.darkTheme,
-                                prefs = prefs,
-                                ui = ui,
-                                viewModel = viewModel
-                            )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        topBar()
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                        ) {
+                            NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                                Spacer(Modifier.height(12.dp))
+                                NavigationRailItem(
+                                    selected = ui.currentTab == AppTab.HOME,
+                                    onClick = { viewModel.selectTab(AppTab.HOME) },
+                                    icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
+                                    label = { Text(stringResource(R.string.nav_home)) }
+                                )
+                                NavigationRailItem(
+                                    selected = ui.currentTab == AppTab.WORKSPACE,
+                                    onClick = { viewModel.selectTab(AppTab.WORKSPACE) },
+                                    icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                                    label = { Text(stringResource(R.string.nav_workspace)) }
+                                )
+                                NavigationRailItem(
+                                    selected = ui.currentTab == AppTab.SETTINGS,
+                                    onClick = { viewModel.selectTab(AppTab.SETTINGS) },
+                                    icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                                    label = { Text(stringResource(R.string.nav_settings)) }
+                                )
+                            }
+                            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                ScreenHost(
+                                    isTablet = true,
+                                    darkTheme = prefs.darkTheme,
+                                    prefs = prefs,
+                                    ui = ui,
+                                    viewModel = viewModel
+                                )
+                            }
                         }
                     }
                 }
             } else {
                 Scaffold(
-                    topBar = {
-                        TopAppBar(
-                            title = {
-                                Text(
-                                    text = "LLME · $screenTitle",
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        )
-                    },
+                    topBar = topBar,
                     bottomBar = {
                         NavigationBar {
                             NavigationBarItem(

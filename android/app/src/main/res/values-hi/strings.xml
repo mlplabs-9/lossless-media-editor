@@ -66,4 +66,7 @@
     <string name="export_logs_sub">ऑफ़लाइन तकनीकी लॉग शेयर करें (कोई निजी फ़ाइल शामिल नहीं)</string>
     <string name="about_title">LLME और ओपन-सोर्स लाइसेंस</string>
     <string name="about_sub">वर्ज़न, कोर इंजन स्थिति और LGPL FFmpeg सूचना</string>
+    <string name="notif_saved_title">LLME · एक्सपोर्ट पूरा हुआ</string>
+    <string name="notif_failed_title">LLME · एक्सपोर्ट विफल रहा</string>
 </resources>
+

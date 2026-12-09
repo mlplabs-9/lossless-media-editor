@@ -66,4 +66,7 @@
     <string name="export_logs_sub">Share offline technical logs (no personal files included)</string>
     <string name="about_title">About LLME &amp; Open-Source Licenses</string>
     <string name="about_sub">Version, core engine status &amp; LGPL FFmpeg notices</string>
+    <string name="notif_saved_title">LLME · Export Complete</string>
+    <string name="notif_failed_title">LLME · Export Failed</string>
 </resources>
+

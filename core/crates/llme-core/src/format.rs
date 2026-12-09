@@ -1,5 +1,46 @@
 use crate::model::{MediaInfo, TrackKind};
 
+pub fn normalize_container_format(
+    raw_short: &str,
+    raw_long: &str,
+    file_name: &str,
+) -> (String, String) {
+    let ext = file_name
+        .rsplit('.')
+        .next()
+        .filter(|_| file_name.contains('.'))
+        .unwrap_or("")
+        .to_lowercase();
+
+    if raw_short.contains("matroska") {
+        return match ext.as_str() {
+            "webm" => ("WebM".to_string(), "WebM".to_string()),
+            "mka" => ("MKA".to_string(), "Matroska Audio".to_string()),
+            "mks" => ("MKS".to_string(), "Matroska Subtitles".to_string()),
+            _ => ("MKV".to_string(), "Matroska Video".to_string()),
+        };
+    }
+
+    if raw_short.starts_with("mov,mp4") || raw_short == "mp4" || raw_short == "mov" {
+        return match ext.as_str() {
+            "mov" => ("MOV".to_string(), "QuickTime Movie".to_string()),
+            "m4a" => ("M4A".to_string(), "MPEG-4 Audio".to_string()),
+            "m4v" => ("M4V".to_string(), "MPEG-4 Video".to_string()),
+            "3gp" => ("3GP".to_string(), "3GPP Media".to_string()),
+            "3g2" => ("3G2".to_string(), "3GPP2 Media".to_string()),
+            _ => ("MP4".to_string(), "MPEG-4".to_string()),
+        };
+    }
+
+    let primary = raw_short.split(',').next().unwrap_or(raw_short).to_uppercase();
+    let long = if raw_long.is_empty() {
+        primary.clone()
+    } else {
+        raw_long.to_string()
+    };
+    (primary, long)
+}
+
 pub fn format_duration(duration_us: i64) -> String {
     if duration_us <= 0 {
         return "00:00:00".to_string();

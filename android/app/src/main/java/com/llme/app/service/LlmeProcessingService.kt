@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.text.format.Formatter
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.llme.app.LlmeNative
@@ -130,7 +131,9 @@ class LlmeProcessingService : Service() {
         const val ACTION_START = "com.llme.app.action.START"
         const val ACTION_CANCEL = "com.llme.app.action.CANCEL"
         private const val CHANNEL_ID = "llme_processing_channel"
+        private const val COMPLETE_CHANNEL_ID = "llme_completion_channel"
         private const val NOTIF_ID = 1001
+        private const val COMPLETE_NOTIF_ID = 1002
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -283,6 +286,7 @@ class LlmeProcessingService : Service() {
                     packetsCopied = stats.packetsCopied.toLong()
                 )
             )
+            postCompletionNotification(outObj.displayName, finalSize, elapsedMs)
         } catch (t: Throwable) {
             prepared?.let { StorageManager.abortAndDeleteOutput(this, it) }
             val isCancelled = cancelHandle.isCancelled() ||
@@ -294,10 +298,12 @@ class LlmeProcessingService : Service() {
                     ProcessingState.Failed("Operation cancelled. No partial file was kept.", isCancelled = true)
                 )
             } else {
-                DiagnosticLogger.logError(this, "Service", "Job failed", t)
+                val cleanErr = humanizeError(t)
+                DiagnosticLogger.logError(this, "Service", "Job failed: $cleanErr", t)
                 ProcessingCoordinator.updateState(
-                    ProcessingState.Failed(humanizeError(t), isCancelled = false)
+                    ProcessingState.Failed(cleanErr, isCancelled = false)
                 )
+                postFailureNotification(config.targetFilename, cleanErr)
             }
         } finally {
             ProcessingCoordinator.activeCancelHandle = null
@@ -305,7 +311,7 @@ class LlmeProcessingService : Service() {
     }
 
     private fun humanizeError(t: Throwable): String {
-        val raw = t.message ?: t::class.simpleName ?: "Unknown error"
+        val raw = (t.message ?: t::class.simpleName ?: "Unknown error").removePrefix("msg=").trim()
         return when {
             raw.contains("NoSpace", ignoreCase = true) || raw.contains("storage space", ignoreCase = true) ->
                 "Not enough storage space to finish saving this file."
@@ -328,7 +334,52 @@ class LlmeProcessingService : Service() {
                 description = "Shows lossless track remux & extract progress"
             }
             nm.createNotificationChannel(channel)
+            val completeChannel = NotificationChannel(
+                COMPLETE_CHANNEL_ID,
+                "Export Completed",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Notifies when lossless export finishes"
+            }
+            nm.createNotificationChannel(completeChannel)
         }
+    }
+
+    private fun postCompletionNotification(filename: String, sizeBytes: Long, elapsedMs: Long) {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this, 2, openIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val sizeStr = Formatter.formatShortFileSize(this, sizeBytes)
+        val sec = elapsedMs / 1000.0
+        val notif = NotificationCompat.Builder(this, COMPLETE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(getString(R.string.notif_saved_title))
+            .setContentText("$filename · $sizeStr (%.1fs)".format(sec))
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$filename\n$sizeStr · %.1fs".format(sec)))
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(COMPLETE_NOTIF_ID, notif)
+    }
+
+    private fun postFailureNotification(filename: String, errorMsg: String) {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this, 3, openIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notif = NotificationCompat.Builder(this, COMPLETE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(getString(R.string.notif_failed_title))
+            .setContentText("$filename: $errorMsg")
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(COMPLETE_NOTIF_ID, notif)
     }
 
     private fun buildNotification(filename: String, pct: Int, indeterminate: Boolean): Notification {

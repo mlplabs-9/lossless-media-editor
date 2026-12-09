@@ -139,3 +139,43 @@ fn negative_edge_cases_corrupt_empty_and_midflight_cancel() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bframe_mkv_remux_and_clean_format_name() {
+    let dir = temp_test_dir("bframe");
+    let src = dir.join("movie_bframes.mkv");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=duration=4:size=640x360:rate=24",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=4:sample_rate=48000",
+            "-map", "0:v", "-map", "1:a",
+            "-c:v", "mpeg4", "-bf", "3", "-b:v", "900k",
+            "-c:a", "aac", "-b:a", "128k",
+            src.to_str().unwrap(),
+        ])
+        .status()
+        .expect("generate b-frame mkv");
+    assert!(status.success(), "ffmpeg b-frame fixture failed");
+
+    let info = inspect_path(&src).expect("probe b-frame mkv");
+    assert_eq!(info.format_name, "MKV");
+    assert_eq!(info.format_long_name, "Matroska Video");
+
+    let out_full = dir.join("movie_bframes_llme.mkv");
+    let stats = remux_path(&src, &out_full, Some("matroska"), &[0, 1], None, |_| {})
+        .expect("remux b-frame video + audio");
+    assert!(stats.bytes_written > 0 && stats.packets_copied > 90);
+
+    let out_vonly = dir.join("movie_bframes_vonly.mkv");
+    let vstats = remux_path(&src, &out_vonly, Some("matroska"), &[0], None, |_| {})
+        .expect("remux b-frame video only");
+    assert!(vstats.bytes_written > 0 && vstats.packets_copied > 80);
+
+    let probed = inspect_path(&out_vonly).expect("probe output video only");
+    assert_eq!(probed.video_count(), 1);
+    assert_eq!(probed.audio_count(), 0);
+    assert_eq!(probed.format_name, "MKV");
+
+    let _ = fs::remove_dir_all(&dir);
+}

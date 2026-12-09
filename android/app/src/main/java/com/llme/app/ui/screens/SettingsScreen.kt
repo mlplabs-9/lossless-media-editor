@@ -36,7 +36,7 @@ fun SettingsScreen(
             title = { Text("LLME · Lossless Media Editor") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Version: 0.1.0-alpha.3")
+                    Text("Version: 0.1.0-alpha.4")
                     Text("Engine: $engineVersion", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
                     Text(

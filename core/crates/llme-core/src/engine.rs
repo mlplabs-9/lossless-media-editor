@@ -110,10 +110,14 @@ pub fn inspect_fd(input_fd: i32, filename_hint: &str) -> Result<MediaInfo, LlmeE
     }
 
     let file_name = filename_hint.rsplit(['/', '\\']).next().unwrap_or(filename_hint).to_string();
+    let raw_fmt = c_buf_to_string(&raw.format_name);
+    let raw_long = c_buf_to_string(&raw.format_long_name);
+    let (format_name, format_long_name) =
+        crate::format::normalize_container_format(&raw_fmt, &raw_long, &file_name);
     let info = MediaInfo {
         file_name,
-        format_name: c_buf_to_string(&raw.format_name),
-        format_long_name: c_buf_to_string(&raw.format_long_name),
+        format_name,
+        format_long_name,
         duration_us: raw.duration_us,
         file_size: raw.file_size,
         overall_bitrate: raw.overall_bitrate,

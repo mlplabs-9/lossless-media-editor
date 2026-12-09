@@ -1,0 +1,9 @@
+[package]
+name = "llme-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+libc = "0.2"
+llme-ffmpeg-sys = { path = "../llme-ffmpeg-sys" }
+thiserror = "2.0"

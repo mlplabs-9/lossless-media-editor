@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/llme-ffmpeg-sys",
+    "crates/llme-core",
+    "crates/llme-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"

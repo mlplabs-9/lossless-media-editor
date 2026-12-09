@@ -1,0 +1,7 @@
+[package]
+name = "llme-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+llme-core = { path = "../llme-core" }

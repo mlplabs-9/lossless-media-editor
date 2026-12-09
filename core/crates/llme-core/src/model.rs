@@ -1,0 +1,130 @@
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackKind {
+    Video,
+    Audio,
+    Subtitle,
+    Attachment,
+    Data,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackInfo {
+    pub stream_index: i32,
+    pub kind: TrackKind,
+    pub codec_name: String,
+    pub codec_long_name: String,
+    pub language: String,
+    pub title: String,
+    pub bitrate: i64,
+    pub is_default: bool,
+    pub is_forced: bool,
+    pub is_attached_pic: bool,
+    pub width: i32,
+    pub height: i32,
+    pub sar_num: i32,
+    pub sar_den: i32,
+    pub fps: f64,
+    pub bit_depth: i32,
+    pub hdr_type: String,
+    pub rotation: i32,
+    pub channels: i32,
+    pub channel_layout: String,
+    pub sample_rate: i32,
+    pub is_bitmap_subtitle: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaInfo {
+    pub file_name: String,
+    pub format_name: String,
+    pub format_long_name: String,
+    pub duration_us: i64,
+    pub file_size: i64,
+    pub overall_bitrate: i64,
+    pub chapter_count: i32,
+    pub attachment_count: i32,
+    pub tracks: Vec<TrackInfo>,
+}
+
+impl MediaInfo {
+    pub fn video_count(&self) -> usize {
+        self.tracks.iter().filter(|t| t.kind == TrackKind::Video).count()
+    }
+    pub fn audio_count(&self) -> usize {
+        self.tracks.iter().filter(|t| t.kind == TrackKind::Audio).count()
+    }
+    pub fn subtitle_count(&self) -> usize {
+        self.tracks.iter().filter(|t| t.kind == TrackKind::Subtitle).count()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFolder {
+    Videos,
+    Audio,
+    Subtitles,
+    Manual,
+}
+
+impl OutputFolder {
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            Self::Videos => "Videos",
+            Self::Audio => "Audio",
+            Self::Subtitles => "Subtitles",
+            Self::Manual => "Manual",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputPlan {
+    pub base_name: String,
+    pub extension: String,
+    pub muxer_format: String,
+    pub auto_folder: OutputFolder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicatePlan {
+    pub target_filename: String,
+    pub show_rename_checkbox: bool,
+    pub rename_existing_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ProgressUpdate {
+    pub progress_pct: f64,
+    pub bytes_written: u64,
+    pub packets_copied: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemuxStats {
+    pub bytes_written: u64,
+    pub packets_copied: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken {
+    flag: Arc<AtomicI32>,
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self { flag: Arc::new(AtomicI32::new(0)) }
+    }
+    pub fn cancel(&self) {
+        self.flag.store(1, Ordering::SeqCst);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst) != 0
+    }
+    pub(crate) fn as_ptr(&self) -> *const i32 {
+        self.flag.as_ptr() as *const i32
+    }
+}

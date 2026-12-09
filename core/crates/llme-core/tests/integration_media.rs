@@ -1,0 +1,141 @@
+use llme_core::{
+    format_mediainfo_report, inspect_path, plan_extract_output, plan_remux_output, remux_path,
+    CancelToken, LlmeError, TrackKind,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn temp_test_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("llme_it_{}_{}", std::process::id(), tag));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn generate_multitrack_mkv(dir: &Path, filename: &str) -> PathBuf {
+    let srt_path = dir.join("sample.srt");
+    fs::write(
+        &srt_path,
+        "1\n00:00:00,500 --> 00:00:02,500\nHello LLME\n\n2\n00:00:03,000 --> 00:00:05,000\nनमस्ते लद्दाख\n",
+    )
+    .expect("write sample srt");
+
+    let out_mkv = dir.join(filename);
+    let status = Command::new("ffmpeg")
+        .args([
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc=duration=6:size=640x360:rate=30",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=6:sample_rate=48000",
+            "-f", "lavfi", "-i", "sine=frequency=880:duration=6:sample_rate=48000",
+            "-i", srt_path.to_str().unwrap(),
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
+            "-c:v", "mpeg4", "-b:v", "800k",
+            "-c:a:0", "aac", "-b:a:0", "128k",
+            "-c:a:1", "flac",
+            "-c:s", "subrip",
+            "-metadata:s:a:0", "language=hin", "-metadata:s:a:0", "title=Hindi Stereo",
+            "-metadata:s:a:1", "language=eng", "-metadata:s:a:1", "title=English FLAC",
+            "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=English Sub",
+            out_mkv.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run ffmpeg to generate fixture");
+    assert!(status.success(), "ffmpeg fixture generation failed");
+    out_mkv
+}
+
+#[test]
+fn end_to_end_probe_remux_and_extract_on_unicode_file() {
+    let dir = temp_test_dir("e2e");
+    let input = generate_multitrack_mkv(&dir, "लद्दाख_टेस्ट_2026.mkv");
+
+    // 1. Inspect (MediaInfo)
+    let info = inspect_path(&input).expect("probe sample mkv");
+    assert_eq!(info.video_count(), 1);
+    assert_eq!(info.audio_count(), 2);
+    assert_eq!(info.subtitle_count(), 1);
+    assert!(info.duration_us >= 5_500_000);
+
+    let video = info.tracks.iter().find(|t| t.kind == TrackKind::Video).unwrap();
+    assert_eq!((video.width, video.height), (640, 360));
+
+    let audios: Vec<_> = info.tracks.iter().filter(|t| t.kind == TrackKind::Audio).collect();
+    assert_eq!(audios[0].language, "hin");
+    assert_eq!(audios[0].title, "Hindi Stereo");
+    assert_eq!(audios[1].language, "eng");
+
+    let sub = info.tracks.iter().find(|t| t.kind == TrackKind::Subtitle).unwrap();
+    assert!(!sub.is_bitmap_subtitle);
+
+    let report = format_mediainfo_report(&info, Some(input.to_str().unwrap()), true);
+    assert!(report.contains("लद्दाख_टेस्ट_2026.mkv"));
+    assert!(!report.contains(dir.to_str().unwrap()));
+
+    // 2. Remux (Keep Video + Hindi Audio only; remove English FLAC + Subtitle)
+    let keep = vec![video.stream_index, audios[0].stream_index];
+    let remux_plan = plan_remux_output(&info, &keep);
+    assert_eq!(remux_plan.extension, "mkv");
+    let remux_out = dir.join(format!("{}.{}", remux_plan.base_name, remux_plan.extension));
+    let stats = remux_path(&input, &remux_out, Some(&remux_plan.muxer_format), &keep, None, |_| {})
+        .expect("remux video + 1 audio");
+    assert!(stats.bytes_written > 0 && stats.packets_copied > 100);
+
+    let remux_info = inspect_path(&remux_out).expect("probe remuxed output");
+    assert_eq!(remux_info.video_count(), 1);
+    assert_eq!(remux_info.audio_count(), 1);
+    assert_eq!(remux_info.subtitle_count(), 0);
+    assert_eq!(remux_info.tracks[1].language, "hin");
+
+    // 3. Single-tap Extract Audio (AAC -> .m4a)
+    let a_plan = plan_extract_output(&info, audios[0]);
+    assert_eq!(a_plan.extension, "m4a");
+    let a_out = dir.join(format!("{}.{}", a_plan.base_name, a_plan.extension));
+    remux_path(&input, &a_out, Some(&a_plan.muxer_format), &[audios[0].stream_index], None, |_| {})
+        .expect("extract AAC to m4a");
+    let a_info = inspect_path(&a_out).expect("probe extracted m4a");
+    assert_eq!(a_info.video_count(), 0);
+    assert_eq!(a_info.audio_count(), 1);
+
+    // 4. Single-tap Extract Subtitle (SubRip -> .srt)
+    let s_plan = plan_extract_output(&info, sub);
+    assert_eq!(s_plan.extension, "srt");
+    let s_out = dir.join(format!("{}.{}", s_plan.base_name, s_plan.extension));
+    remux_path(&input, &s_out, Some(&s_plan.muxer_format), &[sub.stream_index], None, |_| {})
+        .expect("extract subtitle to srt");
+    let srt_text = fs::read_to_string(&s_out).expect("read extracted srt");
+    assert!(srt_text.contains("Hello LLME") && srt_text.contains("नमस्ते लद्दाख"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn negative_edge_cases_corrupt_empty_and_midflight_cancel() {
+    let dir = temp_test_dir("neg");
+
+    // 1. Empty 0-byte file
+    let empty_file = dir.join("empty.mkv");
+    fs::write(&empty_file, b"").unwrap();
+    assert!(matches!(inspect_path(&empty_file), Err(LlmeError::InvalidMedia(_))));
+
+    // 2. Corrupt garbage bytes
+    let corrupt_file = dir.join("corrupt.mp4");
+    fs::write(&corrupt_file, vec![0xDE, 0xAD, 0xBE, 0xEF, 0x42, 0x99, 0x00, 0x11]).unwrap();
+    assert!(matches!(inspect_path(&corrupt_file), Err(LlmeError::InvalidMedia(_))));
+
+    // 3. Mid-flight Cancel triggers clean abort & deletes incomplete output file
+    let valid = generate_multitrack_mkv(&dir, "cancel_src.mkv");
+    let cancel_out = dir.join("should_be_deleted.mkv");
+    let token = CancelToken::new();
+    let token_in_cb = token.clone();
+
+    let res = remux_path(&valid, &cancel_out, Some("matroska"), &[0, 1, 2], Some(&token), |p| {
+        if p.packets_copied >= 128 {
+            token_in_cb.cancel();
+        }
+    });
+    assert_eq!(res, Err(LlmeError::Cancelled));
+    assert!(!cancel_out.exists(), "incomplete file must be deleted on cancel");
+
+    let _ = fs::remove_dir_all(&dir);
+}

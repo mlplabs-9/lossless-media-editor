@@ -3,6 +3,7 @@ package com.llme.app.ui.components
 import android.content.Intent
 import android.net.Uri
 import android.text.format.Formatter
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -31,6 +32,7 @@ import com.llme.app.R
 import com.llme.app.service.ProcessingCoordinator
 import com.llme.app.service.ProcessingState
 import com.llme.app.storage.SaveLocationMode
+import com.llme.app.storage.StorageManager
 import com.llme.app.ui.SaveSheetState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -45,6 +47,7 @@ fun SaveAndProgressOverlay(
     onUpdateManualSubFolder: (String) -> Unit,
     onSelectManualSubFolder: (String) -> Unit,
     onPickExternalTree: (Uri) -> Unit,
+    onGrantMediaRootTree: (Uri) -> Boolean,
     onConfirmSave: () -> Unit,
     onInspectOutput: (Uri) -> Unit,
     onDismiss: () -> Unit
@@ -70,6 +73,8 @@ fun SaveAndProgressOverlay(
                     onUpdateManualSubFolder = onUpdateManualSubFolder,
                 onSelectManualSubFolder = onSelectManualSubFolder,
                     onPickExternalTree = onPickExternalTree,
+                onGrantMediaRootTree = onGrantMediaRootTree,
+                    onGrantMediaRootTree = onGrantMediaRootTree,
                     onConfirmSave = onConfirmSave,
                     onInspectOutput = onInspectOutput,
                     onDismiss = onDismiss
@@ -111,6 +116,7 @@ private fun SaveAndProgressBody(
     onUpdateManualSubFolder: (String) -> Unit,
     onSelectManualSubFolder: (String) -> Unit,
     onPickExternalTree: (Uri) -> Unit,
+    onGrantMediaRootTree: (Uri) -> Boolean,
     onConfirmSave: () -> Unit,
     onInspectOutput: (Uri) -> Unit,
     onDismiss: () -> Unit
@@ -118,6 +124,12 @@ private fun SaveAndProgressBody(
     val context = LocalContext.current
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) onPickExternalTree(uri)
+    }
+    val wrongFolderMsg = stringResource(R.string.wrong_media_folder_toast)
+    val mediaRootPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null && !onGrantMediaRootTree(uri)) {
+            Toast.makeText(context, wrongFolderMsg, Toast.LENGTH_LONG).show()
+        }
     }
 
     Column(
@@ -283,9 +295,14 @@ private fun SaveAndProgressBody(
                     )
                 }
 
-                // Duplicate notice & neutral 2nd-save checkbox right above Cancel / Save
-                val plainName = "${sheetState.editableBaseName.trim()}.${sheetState.extension}"
-                if (!sheetState.duplicatePlan.targetFilename.equals(plainName, ignoreCase = true)) {
+                // Duplicate notice & dynamic Option B rename checkbox right above Cancel / Save
+                val plainName = StorageManager.formatNormalizedPlainName(
+                    sheetState.editableBaseName,
+                    sheetState.extension
+                )
+                if (!sheetState.isCheckingDestination &&
+                    !sheetState.duplicatePlan.targetFilename.equals(plainName, ignoreCase = true)
+                ) {
                     Text(
                         text = stringResource(R.string.duplicate_notice, sheetState.duplicatePlan.targetFilename),
                         style = MaterialTheme.typography.bodySmall,
@@ -293,7 +310,7 @@ private fun SaveAndProgressBody(
                     )
                 }
 
-                if (sheetState.duplicatePlan.showRenameCheckbox) {
+                if (!sheetState.isCheckingDestination && sheetState.duplicatePlan.showRenameCheckbox) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
@@ -303,9 +320,50 @@ private fun SaveAndProgressBody(
                             onCheckedChange = onToggleRenameExisting
                         )
                         Text(
-                            text = stringResource(R.string.rename_existing_checkbox),
+                            text = stringResource(
+                                R.string.rename_existing_checkbox_fmt,
+                                sheetState.renamePreviewSuffix ?: "(1)"
+                            ),
                             style = MaterialTheme.typography.bodyMedium
                         )
+                    }
+                } else if (
+                    !sheetState.isCheckingDestination &&
+                    sheetState.hasPlainInDest &&
+                    !sheetState.canRenameExisting &&
+                    sheetState.locationMode != SaveLocationMode.EXTERNAL_SAF &&
+                    sheetState.mediaRootTreeUri == null
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.saf_rename_blocked_notice),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    val hint = StorageManager.ensureMediaRootExistsAndBuildHintUri(context)
+                                    mediaRootPicker.launch(hint)
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.grant_media_folder_btn))
+                            }
+                        }
                     }
                 }
 

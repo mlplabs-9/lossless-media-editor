@@ -272,21 +272,40 @@ pub fn resolve_duplicate_name(
         };
     }
 
-    let mut next = if has_plain { 2u32 } else { 1u32 };
-    while used_nums.contains(&next) {
-        next += 1;
+    if !has_plain {
+        let mut next = 1u32;
+        while used_nums.contains(&next) {
+            next += 1;
+        }
+        return DuplicatePlan {
+            target_filename: format_name(Some(next)),
+            show_rename_checkbox: false,
+            rename_existing_to: None,
+        };
     }
 
-    let can_offer_rename_to_1 = has_plain && !used_nums.contains(&1) && can_rename_existing;
-    let rename_to = if can_offer_rename_to_1 && rename_existing_to_1 {
-        Some(format_name(Some(1)))
+    // Option B universal rule: whenever plain exists, offer renaming it to the lowest free slot >= 1.
+    let mut rename_slot = 1u32;
+    while used_nums.contains(&rename_slot) {
+        rename_slot += 1;
+    }
+
+    let rename_to = if can_rename_existing && rename_existing_to_1 {
+        used_nums.insert(rename_slot);
+        Some(format_name(Some(rename_slot)))
     } else {
         None
     };
 
+    // New file always takes the lowest free slot >= 2 (never (1) while plain exists).
+    let mut next = 2u32;
+    while used_nums.contains(&next) {
+        next += 1;
+    }
+
     DuplicatePlan {
         target_filename: format_name(Some(next)),
-        show_rename_checkbox: can_offer_rename_to_1,
+        show_rename_checkbox: can_rename_existing,
         rename_existing_to: rename_to,
     }
 }

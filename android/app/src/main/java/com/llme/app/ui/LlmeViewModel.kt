@@ -62,6 +62,9 @@ data class SaveSheetState(
     val duplicatePlan: FfiDuplicatePlan,
     val renameExistingChecked: Boolean,
     val canRenameExisting: Boolean = true,
+    val hasPlainInDest: Boolean = false,
+    val renamePreviewSuffix: String? = null,
+    val mediaRootTreeUri: Uri? = null,
     val isCheckingDestination: Boolean = false,
     val estimatedBytes: Long,
     val availableBytes: Long
@@ -72,7 +75,8 @@ data class SaveSheetState(
             autoFolder = basePlan.autoFolder,
             manualSubFolder = manualSubFolder,
             externalTreeUri = externalTreeUri,
-            externalDisplayLabel = externalDisplayLabel
+            externalDisplayLabel = externalDisplayLabel,
+            mediaRootTreeUri = mediaRootTreeUri
         )
 
     val hasEnoughSpace: Boolean
@@ -264,7 +268,12 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         estimatedBytes: Long
     ) {
         viewModelScope.launch {
-            val dest = SaveDestination(mode = SaveLocationMode.AUTO, autoFolder = plan.autoFolder)
+            val mediaRoot = activeMediaRootUri()
+            val dest = SaveDestination(
+                mode = SaveLocationMode.AUTO,
+                autoFolder = plan.autoFolder,
+                mediaRootTreeUri = mediaRoot
+            )
             val (verified, avail, manualSubs) = withContext(Dispatchers.IO) {
                 Triple(
                     StorageManager.resolveVerifiedDuplicatePlan(
@@ -275,9 +284,10 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                         renameExistingTo1 = true
                     ),
                     StorageManager.getAvailableBytes(dest),
-                    StorageManager.listManualSubfolders(appContext)
+                    StorageManager.listManualSubfolders(appContext, mediaRoot)
                 )
             }
+            val renSuffix = computeRenameSuffix(verified.existingNames, plan.baseName, plan.extension)
             _uiState.update {
                 it.copy(
                     saveSheet = SaveSheetState(
@@ -296,6 +306,9 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                         duplicatePlan = verified.duplicatePlan,
                         renameExistingChecked = true,
                         canRenameExisting = verified.canRenameExisting,
+                        hasPlainInDest = verified.hasPlainFile,
+                        renamePreviewSuffix = renSuffix,
+                        mediaRootTreeUri = mediaRoot,
                         isCheckingDestination = false,
                         estimatedBytes = estimatedBytes,
                         availableBytes = avail
@@ -402,12 +415,90 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         scheduleDestinationRefresh(debounceMs = 0L)
     }
 
+    private fun activeMediaRootUri(): Uri? =
+        StorageManager.getValidMediaRootUri(appContext, preferences.value.mediaRootTreeUri)
+
+    private fun computeRenameSuffix(
+        existingNames: List<String>,
+        baseName: String,
+        extension: String
+    ): String? {
+        val probe = LlmeNative.resolveDuplicateName(
+            existingNames = existingNames,
+            baseName = baseName,
+            extension = extension,
+            renameExistingTo1 = true,
+            canRenameExisting = true
+        )
+        val target = probe.renameExistingTo ?: return null
+        val match = Regex("\((\d+)\)(?:\.[^.]+)?$").find(target)
+        return match?.groupValues?.getOrNull(1)?.let { "($it)" } ?: "(1)"
+    }
+
+    fun setMediaRootFolderUri(treeUri: Uri): Boolean {
+        if (!StorageManager.isExpectedMediaRootTreeUri(treeUri)) {
+            return false
+        }
+        StorageManager.tryTakePersistableReadWritePermission(appContext, treeUri)
+        viewModelScope.launch {
+            prefsStore.setMediaRootTreeUri(treeUri.toString())
+        }
+        _uiState.update { state ->
+            val current = state.saveSheet ?: return@update state
+            state.copy(
+                saveSheet = current.copy(
+                    mediaRootTreeUri = treeUri,
+                    isCheckingDestination = true
+                )
+            )
+        }
+        if (_uiState.value.saveSheet != null) {
+            scheduleDestinationRefresh(debounceMs = 0L, refreshManualFolders = true)
+        }
+        return true
+    }
+
+    fun revokeMediaRootFolderAccess() {
+        viewModelScope.launch {
+            prefsStore.setMediaRootTreeUri(null)
+        }
+        _uiState.update { state ->
+            val current = state.saveSheet ?: return@update state
+            state.copy(
+                saveSheet = current.copy(
+                    mediaRootTreeUri = null,
+                    isCheckingDestination = true
+                )
+            )
+        }
+        if (_uiState.value.saveSheet != null) {
+            scheduleDestinationRefresh(debounceMs = 0L, refreshManualFolders = true)
+        }
+    }
+
+    fun refreshActiveSaveSheetIfOpen() {
+        if (_uiState.value.saveSheet == null) return
+        if (ProcessingCoordinator.state.value !is ProcessingState.Idle) return
+        val mediaRoot = activeMediaRootUri()
+        _uiState.update { state ->
+            val current = state.saveSheet ?: return@update state
+            state.copy(
+                saveSheet = current.copy(
+                    mediaRootTreeUri = mediaRoot,
+                    isCheckingDestination = true
+                )
+            )
+        }
+        scheduleDestinationRefresh(debounceMs = 0L, refreshManualFolders = true)
+    }
+
     private fun scheduleDestinationRefresh(debounceMs: Long, refreshManualFolders: Boolean = false) {
         refreshDestJob?.cancel()
         refreshDestJob = viewModelScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
             val snapshot = _uiState.value.saveSheet ?: return@launch
-            val targetDest = snapshot.destination
+            val mediaRoot = snapshot.mediaRootTreeUri ?: activeMediaRootUri()
+            val targetDest = snapshot.destination.copy(mediaRootTreeUri = mediaRoot)
             val targetBase = snapshot.editableBaseName
             val (verified, avail, manualSubs) = withContext(Dispatchers.IO) {
                 Triple(
@@ -419,12 +510,13 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                         renameExistingTo1 = snapshot.renameExistingChecked
                     ),
                     StorageManager.getAvailableBytes(targetDest),
-                    if (refreshManualFolders) StorageManager.listManualSubfolders(appContext) else null
+                    if (refreshManualFolders) StorageManager.listManualSubfolders(appContext, mediaRoot) else null
                 )
             }
             _uiState.update { state ->
                 val latest = state.saveSheet ?: return@update state
-                if (latest.destination != targetDest || latest.editableBaseName != targetBase) {
+                val latestDest = latest.destination.copy(mediaRootTreeUri = mediaRoot)
+                if (latestDest != targetDest || latest.editableBaseName != targetBase) {
                     return@update state
                 }
                 val dup = LlmeNative.resolveDuplicateName(
@@ -434,12 +526,16 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                     renameExistingTo1 = latest.renameExistingChecked,
                     canRenameExisting = verified.canRenameExisting
                 )
+                val renSuffix = computeRenameSuffix(verified.existingNames, latest.editableBaseName, latest.extension)
                 state.copy(
                     saveSheet = latest.copy(
                         existingManualSubfolders = manualSubs ?: latest.existingManualSubfolders,
                         existingNamesInDest = verified.existingNames,
                         duplicatePlan = dup,
                         canRenameExisting = verified.canRenameExisting,
+                        hasPlainInDest = verified.hasPlainFile,
+                        renamePreviewSuffix = renSuffix,
+                        mediaRootTreeUri = mediaRoot,
                         isCheckingDestination = false,
                         availableBytes = avail
                     )
@@ -453,7 +549,7 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         val sheet = _uiState.value.saveSheet ?: return
         if (!sheet.canSave) return
 
-        val cleanBase = LlmeNative.sanitizeFilename(sheet.editableBaseName)
+        val cleanBase = StorageManager.normalizeBaseName(sheet.editableBaseName, sheet.extension)
         val finalDup = LlmeNative.resolveDuplicateName(
             existingNames = sheet.existingNamesInDest,
             baseName = cleanBase,
@@ -461,7 +557,7 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             renameExistingTo1 = sheet.renameExistingChecked,
             canRenameExisting = sheet.canRenameExisting
         )
-        val plainExistingName = if (sheet.extension.isEmpty()) cleanBase else "$cleanBase.${sheet.extension}"
+        val plainExistingName = StorageManager.formatNormalizedPlainName(cleanBase, sheet.extension)
 
         val config = ProcessingJobConfig(
             inputUri = session.uri,

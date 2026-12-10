@@ -30,7 +30,8 @@ data class SaveDestination(
     val autoFolder: FfiOutputFolder,
     val manualSubFolder: String = "",
     val externalTreeUri: Uri? = null,
-    val externalDisplayLabel: String = ""
+    val externalDisplayLabel: String = "",
+    val mediaRootTreeUri: Uri? = null
 ) {
     fun relativeSubPath(): String {
         val base = "#/LLME/Media"
@@ -46,11 +47,25 @@ data class SaveDestination(
                     .split('/', '\\')
                     .map { it.trim() }
                     .filter { it.isNotEmpty() && it != "." && it != ".." }
-                    .joinToString("/") { LlmeNative.sanitizeFilename(it) }
+                    .map { part ->
+                        val sanitized = LlmeNative.sanitizeFilename(part)
+                        if (sanitized == "output" && !part.equals("output", ignoreCase = true)) {
+                            ""
+                        } else {
+                            sanitized
+                        }
+                    }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("/")
                 if (cleanSub.isEmpty()) "$base/Manual" else "$base/Manual/$cleanSub"
             }
             SaveLocationMode.EXTERNAL_SAF -> ""
         }
+    }
+
+    fun relativeSegmentsUnderMediaRoot(): List<String> {
+        val sub = relativeSubPath().removePrefix("#/LLME/Media").trim('/')
+        return if (sub.isEmpty()) emptyList() else sub.split('/').filter { it.isNotBlank() }
     }
 
     fun humanDisplayPath(): String = when (mode) {
@@ -79,11 +94,47 @@ data class FinalizedOutput(
 data class VerifiedDuplicateResult(
     val existingNames: List<String>,
     val duplicatePlan: FfiDuplicatePlan,
-    val canRenameExisting: Boolean
+    val canRenameExisting: Boolean,
+    val hasPlainFile: Boolean
 )
 
 object StorageManager {
     private const val TAG = "Storage"
+
+    fun truncateUtf8Bytes(input: String, maxBytes: Int): String {
+        if (maxBytes <= 0) return ""
+        val sb = StringBuilder(input.length)
+        var used = 0
+        var i = 0
+        while (i < input.length) {
+            val cp = input.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val bytes = when {
+                cp <= 0x7F -> 1
+                cp <= 0x7FF -> 2
+                cp <= 0xFFFF -> 3
+                else -> 4
+            }
+            if (used + bytes > maxBytes) break
+            sb.appendCodePoint(cp)
+            used += bytes
+            i += charCount
+        }
+        return sb.toString().trim()
+    }
+
+    fun normalizeBaseName(rawBase: String, extension: String): String {
+        val cleanExt = extension.trimStart('.').lowercase()
+        val maxBase = (255 - (cleanExt.length + 10)).coerceAtLeast(16)
+        val clean = truncateUtf8Bytes(LlmeNative.sanitizeFilename(rawBase), maxBase)
+        return clean.ifBlank { "output" }
+    }
+
+    fun formatNormalizedPlainName(rawBase: String, extension: String): String {
+        val cleanExt = extension.trimStart('.').lowercase()
+        val safeBase = normalizeBaseName(rawBase, cleanExt)
+        return if (cleanExt.isEmpty()) safeBase else "$safeBase.$cleanExt"
+    }
 
     fun tryTakePersistableReadPermission(context: Context, uri: Uri) {
         runCatching {
@@ -101,6 +152,97 @@ object StorageManager {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
         }
+    }
+
+    fun isExpectedMediaRootTreeUri(treeUri: Uri): Boolean {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return false
+        val normalized = docId.replace('\\', '/').trimEnd('/')
+        return normalized.endsWith("download/#/llme/media", ignoreCase = true)
+    }
+
+    fun getValidMediaRootUri(context: Context, savedUriString: String?): Uri? {
+        if (savedUriString.isNullOrBlank()) return null
+        val uri = runCatching { Uri.parse(savedUriString) }.getOrNull() ?: return null
+        val hasPerm = runCatching {
+            context.contentResolver.persistedUriPermissions.any {
+                it.uri == uri && it.isReadPermission && it.isWritePermission
+            }
+        }.getOrDefault(false)
+        if (!hasPerm) return null
+        val doc = runCatching { DocumentFile.fromTreeUri(context, uri) }.getOrNull() ?: return null
+        return if (doc.exists() && doc.isDirectory) uri else null
+    }
+
+    fun ensureMediaRootExistsAndBuildHintUri(context: Context): Uri? {
+        runCatching {
+            val mediaDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "#/LLME/Media"
+            )
+            if (!mediaDir.exists()) {
+                mediaDir.mkdirs()
+            }
+            if (!mediaDir.exists() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val cv = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, ".llme_folder_init")
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/#/LLME/Media/")
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                val u = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                if (u != null) {
+                    runCatching { context.contentResolver.delete(u, null, null) }
+                }
+            }
+        }
+        return runCatching {
+            DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents",
+                "primary:Download/#/LLME/Media"
+            )
+        }.getOrNull()
+    }
+
+    private fun findChildCaseInsensitive(dir: DocumentFile, name: String): DocumentFile? {
+        return dir.listFiles().firstOrNull { it.name?.equals(name, ignoreCase = true) == true }
+    }
+
+    private fun resolveSafDirForDestination(
+        context: Context,
+        destination: SaveDestination,
+        createIfMissing: Boolean
+    ): DocumentFile? {
+        return when (destination.mode) {
+            SaveLocationMode.EXTERNAL_SAF -> {
+                val tree = destination.externalTreeUri ?: return null
+                DocumentFile.fromTreeUri(context, tree)?.takeIf { it.exists() && it.isDirectory }
+            }
+            SaveLocationMode.AUTO, SaveLocationMode.MANUAL -> {
+                val rootUri = destination.mediaRootTreeUri ?: return null
+                var cur = DocumentFile.fromTreeUri(context, rootUri)
+                    ?.takeIf { it.exists() && it.isDirectory } ?: return null
+                for (segment in destination.relativeSegmentsUnderMediaRoot()) {
+                    val existing = cur.listFiles().firstOrNull {
+                        it.isDirectory && it.name?.equals(segment, ignoreCase = true) == true
+                    }
+                    cur = if (existing != null) {
+                        existing
+                    } else if (createIfMissing) {
+                        cur.createDirectory(segment) ?: return null
+                    } else {
+                        return null
+                    }
+                }
+                cur
+            }
+        }
+    }
+
+    private fun isSafBacked(context: Context, destination: SaveDestination): Boolean {
+        if (destination.mode == SaveLocationMode.EXTERNAL_SAF) return destination.externalTreeUri != null
+        val rootUri = destination.mediaRootTreeUri ?: return false
+        val doc = runCatching { DocumentFile.fromTreeUri(context, rootUri) }.getOrNull()
+        return doc != null && doc.exists() && doc.isDirectory
     }
 
     fun queryDisplayName(context: Context, uri: Uri): String {
@@ -164,7 +306,7 @@ object StorageManager {
         }.getOrDefault(0L)
     }
 
-    fun listManualSubfolders(context: Context): List<String> {
+    fun listManualSubfolders(context: Context, mediaRootTreeUri: Uri? = null): List<String> {
         val found = linkedMapOf<String, String>()
         fun record(rawRel: String) {
             val cleaned = rawRel.trim().trim('/', '\\')
@@ -173,7 +315,29 @@ object StorageManager {
             if (!found.containsKey(key)) found[key] = cleaned
         }
 
-        // 1. Walk real directories under Download/#/LLME/Media/Manual (depth 1..3)
+        // 1. If SAF access to Download/#/LLME/Media is granted, scan Manual/ directly via DocumentFile
+        if (mediaRootTreeUri != null) {
+            runCatching {
+                val rootDoc = DocumentFile.fromTreeUri(context, mediaRootTreeUri)
+                val manualDoc = rootDoc?.listFiles()?.firstOrNull {
+                    it.isDirectory && it.name?.equals("Manual", ignoreCase = true) == true
+                }
+                fun walkDocDirs(dir: DocumentFile, prefix: String, depth: Int) {
+                    if (depth > 3) return
+                    for (child in dir.listFiles()) {
+                        val n = child.name ?: continue
+                        if (child.isDirectory && !n.startsWith(".")) {
+                            val rel = if (prefix.isEmpty()) n else "$prefix/$n"
+                            record(rel)
+                            walkDocDirs(child, rel, depth + 1)
+                        }
+                    }
+                }
+                if (manualDoc != null) walkDocDirs(manualDoc, "", 1)
+            }
+        }
+
+        // 2. Walk real directories under Download/#/LLME/Media/Manual (depth 1..3)
         val manualRoot = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             "#/LLME/Media/Manual"
@@ -191,7 +355,7 @@ object StorageManager {
         }
         walkDirs(manualRoot, "", 1)
 
-        // 2. Merge subfolders known to MediaStore (Downloads + Files) under Manual/
+        // 3. Merge subfolders known to MediaStore (Downloads + Files) under Manual/
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val basePrefix = "${Environment.DIRECTORY_DOWNLOADS}/#/LLME/Media/Manual/"
             val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? COLLATE NOCASE"
@@ -231,50 +395,47 @@ object StorageManager {
     }
 
     fun listExistingFilenames(context: Context, destination: SaveDestination): List<String> {
-        return when (destination.mode) {
-            SaveLocationMode.EXTERNAL_SAF -> {
-                val tree = destination.externalTreeUri ?: return emptyList()
-                val dir = DocumentFile.fromTreeUri(context, tree) ?: return emptyList()
-                dir.listFiles().mapNotNull { it.name }
-            }
-            SaveLocationMode.AUTO, SaveLocationMode.MANUAL -> {
-                val rel = "${Environment.DIRECTORY_DOWNLOADS}/${destination.relativeSubPath()}/"
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val names = mutableListOf<String>()
-                    val projection = arrayOf(MediaStore.MediaColumns.DISPLAY_NAME)
-                    val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? COLLATE NOCASE"
-                    runCatching {
-                        context.contentResolver.query(
-                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                            projection,
-                            sel,
-                            arrayOf(rel),
-                            null
-                        )?.use { c ->
-                            val col = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
-                            while (c.moveToNext()) {
-                                if (col >= 0) c.getString(col)?.let(names::add)
-                            }
-                        }
+        if (isSafBacked(context, destination)) {
+            val dir = resolveSafDirForDestination(context, destination, createIfMissing = false)
+                ?: return emptyList()
+            return dir.listFiles().filter { it.isFile }.mapNotNull { it.name }
+        }
+
+        val rel = "${Environment.DIRECTORY_DOWNLOADS}/${destination.relativeSubPath()}/"
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val names = mutableListOf<String>()
+            val projection = arrayOf(MediaStore.MediaColumns.DISPLAY_NAME)
+            val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? COLLATE NOCASE"
+            runCatching {
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    projection,
+                    sel,
+                    arrayOf(rel),
+                    null
+                )?.use { c ->
+                    val col = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    while (c.moveToNext()) {
+                        if (col >= 0) c.getString(col)?.let(names::add)
                     }
-                    val directDir = File(
-                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                        destination.relativeSubPath()
-                    )
-                    directDir.listFiles()?.forEach { f ->
-                        if (f.isFile && names.none { it.equals(f.name, ignoreCase = true) }) {
-                            names.add(f.name)
-                        }
-                    }
-                    names
-                } else {
-                    val dir = File(
-                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                        destination.relativeSubPath()
-                    )
-                    dir.listFiles()?.filter { it.isFile }?.map { it.name } ?: emptyList()
                 }
             }
+            val directDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                destination.relativeSubPath()
+            )
+            directDir.listFiles()?.forEach { f ->
+                if (f.isFile && names.none { it.equals(f.name, ignoreCase = true) }) {
+                    names.add(f.name)
+                }
+            }
+            names
+        } else {
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                destination.relativeSubPath()
+            )
+            dir.listFiles()?.filter { it.isFile }?.map { it.name } ?: emptyList()
         }
     }
 
@@ -308,6 +469,10 @@ object StorageManager {
         candidate: String,
         mimeType: String
     ): Boolean {
+        if (isSafBacked(context, destination)) {
+            val dir = resolveSafDirForDestination(context, destination, createIfMissing = false) ?: return true
+            return findChildCaseInsensitive(dir, candidate) == null
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
         val subPath = destination.relativeSubPath()
         val relDir = "${Environment.DIRECTORY_DOWNLOADS}/$subPath"
@@ -351,12 +516,16 @@ object StorageManager {
         renameExistingTo1: Boolean
     ): VerifiedDuplicateResult {
         val visible = listExistingFilenames(context, destination)
-        val cleanBase = LlmeNative.sanitizeFilename(baseName).ifBlank { "output" }
         val cleanExt = extension.trimStart('.').lowercase()
+        val cleanBase = normalizeBaseName(baseName, cleanExt)
+        val plainName = if (cleanExt.isEmpty()) cleanBase else "$cleanBase.$cleanExt"
 
-        if (destination.mode == SaveLocationMode.EXTERNAL_SAF || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        // Full SAF access (either Other Folder or granted Download/#/LLME/Media) or legacy API < 29:
+        // Direct listing sees 100% of files and allows renaming any file regardless of external renames.
+        if (isSafBacked(context, destination) || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val hasPlain = visible.any { it.equals(plainName, ignoreCase = true) }
             val plan = LlmeNative.resolveDuplicateName(visible, cleanBase, cleanExt, renameExistingTo1, true)
-            return VerifiedDuplicateResult(visible, plan, true)
+            return VerifiedDuplicateResult(visible, plan, canRenameExisting = true, hasPlainFile = hasPlain)
         }
 
         val mime = mimeForExtension(cleanExt)
@@ -392,22 +561,19 @@ object StorageManager {
             return lower.substring(midStart, midEnd).toIntOrNull()?.let { it >= 1 } == true
         }
 
-        val plainName = fmtName(null)
         val plainOwned = hasOwnedMediaStoreEntry(context, destination, plainName)
+        var hasPlain = false
         if (plainOwned) {
+            hasPlain = true
             addKnown(plainName)
-            val oneName = fmtName(1)
-            if (known.none { it.equals(oneName, ignoreCase = true) } && !isFreeCached(oneName)) {
-                addKnown(oneName)
-            }
         } else if (!isFreeCached(plainName)) {
-            // Hidden non-owned plain file exists on disk -> skip (1) and hide rename checkbox
+            hasPlain = true
             addKnown(plainName)
         }
 
-        // Probe hidden numbered files (1..30) for THIS specific filename whenever no numbered match is visible yet
+        // Probe hidden numbered files (1..50) for THIS specific filename whenever no numbered match is visible yet
         if (known.none { isNumberedMatch(it) }) {
-            for (n in 1..30) {
+            for (n in 1..50) {
                 val numbered = fmtName(n)
                 if (!isFreeCached(numbered)) {
                     addKnown(numbered)
@@ -416,15 +582,23 @@ object StorageManager {
             }
         }
 
+        // Verify both targetFilename and renameExistingTo are genuinely free on disk
         var plan = LlmeNative.resolveDuplicateName(known, cleanBase, cleanExt, renameExistingTo1, plainOwned)
         for (attempt in 0 until 64) {
-            if (isFreeCached(plan.targetFilename)) {
-                return VerifiedDuplicateResult(known, plan, plainOwned)
+            val renameTarget = plan.renameExistingTo
+            if (renameTarget != null && !isFreeCached(renameTarget)) {
+                addKnown(renameTarget)
+                plan = LlmeNative.resolveDuplicateName(known, cleanBase, cleanExt, renameExistingTo1, plainOwned)
+                continue
             }
-            addKnown(plan.targetFilename)
-            plan = LlmeNative.resolveDuplicateName(known, cleanBase, cleanExt, renameExistingTo1, plainOwned)
+            if (!isFreeCached(plan.targetFilename)) {
+                addKnown(plan.targetFilename)
+                plan = LlmeNative.resolveDuplicateName(known, cleanBase, cleanExt, renameExistingTo1, plainOwned)
+                continue
+            }
+            return VerifiedDuplicateResult(known, plan, canRenameExisting = plainOwned, hasPlainFile = hasPlain)
         }
-        return VerifiedDuplicateResult(known, plan, plainOwned)
+        return VerifiedDuplicateResult(known, plan, canRenameExisting = plainOwned, hasPlainFile = hasPlain)
     }
 
     fun tryRenameExistingToOne(
@@ -434,44 +608,51 @@ object StorageManager {
         newName: String
     ): Boolean {
         return runCatching {
-            when (destination.mode) {
-                SaveLocationMode.EXTERNAL_SAF -> {
-                    val tree = destination.externalTreeUri ?: return false
-                    val dir = DocumentFile.fromTreeUri(context, tree) ?: return false
-                    val target = dir.findFile(existingName) ?: return false
-                    target.renameTo(newName)
+            if (isSafBacked(context, destination)) {
+                val dir = resolveSafDirForDestination(context, destination, createIfMissing = false)
+                    ?: return false
+                // Guard against colliding with an existing file at newName
+                if (findChildCaseInsensitive(dir, newName) != null) return false
+                val target = findChildCaseInsensitive(dir, existingName) ?: return false
+                return target.renameTo(newName)
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val ext = newName.substringAfterLast('.', "")
+                val mime = mimeForExtension(ext)
+                if (!isSlotFreeOnDisk(context, destination, newName, mime)) {
+                    DiagnosticLogger.log(context, TAG, "Skipped rename $existingName -> $newName (slot already occupied)")
+                    return false
                 }
-                SaveLocationMode.AUTO, SaveLocationMode.MANUAL -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val rel = "${Environment.DIRECTORY_DOWNLOADS}/${destination.relativeSubPath()}/"
-                        val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? COLLATE NOCASE AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ? COLLATE NOCASE"
-                        var foundId: Long? = null
-                        context.contentResolver.query(
-                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                            arrayOf(MediaStore.MediaColumns._ID),
-                            sel,
-                            arrayOf(rel, existingName),
-                            null
-                        )?.use { c ->
-                            if (c.moveToFirst()) foundId = c.getLong(0)
-                        }
-                        val id = foundId ?: return false
-                        val itemUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
-                        val cv = ContentValues().apply {
-                            put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
-                        }
-                        context.contentResolver.update(itemUri, cv, null, null) > 0
-                    } else {
-                        val dir = File(
-                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                            destination.relativeSubPath()
-                        )
-                        File(dir, existingName).renameTo(File(dir, newName))
-                    }
+                val rel = "${Environment.DIRECTORY_DOWNLOADS}/${destination.relativeSubPath()}/"
+                val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? COLLATE NOCASE AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ? COLLATE NOCASE"
+                var foundId: Long? = null
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    sel,
+                    arrayOf(rel, existingName),
+                    null
+                )?.use { c ->
+                    if (c.moveToFirst()) foundId = c.getLong(0)
                 }
+                val id = foundId ?: return false
+                val itemUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                val cv = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
+                }
+                context.contentResolver.update(itemUri, cv, null, null) > 0
+            } else {
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    destination.relativeSubPath()
+                )
+                val target = File(dir, newName)
+                if (target.exists()) return false
+                File(dir, existingName).renameTo(target)
             }
         }.onFailure { err ->
-            DiagnosticLogger.logError(context, TAG, "Safe fallback: could not rename existing file to (1)", err)
+            DiagnosticLogger.logError(context, TAG, "Safe fallback: could not rename existing file to $newName", err)
         }.getOrDefault(false)
     }
 
@@ -483,100 +664,118 @@ object StorageManager {
         extension: String,
         mimeType: String
     ): PreparedOutput {
-        return when (destination.mode) {
-            SaveLocationMode.EXTERNAL_SAF -> {
-                val tree = destination.externalTreeUri ?: error("External folder not selected")
-                val dir = DocumentFile.fromTreeUri(context, tree) ?: error("Cannot access selected external folder")
-                val doc = dir.createFile(mimeType, targetFilename)
-                    ?: error("Could not create output file in selected folder")
-                val pfd = context.contentResolver.openFileDescriptor(doc.uri, "rw")
-                    ?: run {
-                        doc.delete()
-                        error("Could not open output file descriptor")
-                    }
-                PreparedOutput(
-                    uri = doc.uri,
-                    pfd = pfd,
-                    displayName = doc.name ?: targetFilename,
-                    displayPath = "${destination.humanDisplayPath()}/${doc.name ?: targetFilename}",
-                    isMediaStorePending = false
-                )
-            }
-            SaveLocationMode.AUTO, SaveLocationMode.MANUAL -> {
-                val subPath = destination.relativeSubPath()
-                val relDir = "${Environment.DIRECTORY_DOWNLOADS}/$subPath"
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val cleanBase = baseName.ifBlank {
-                        targetFilename.substringBeforeLast('.', targetFilename)
-                    }
-                    val cleanExt = extension.trimStart('.').lowercase()
+        val cleanExt = extension.trimStart('.').lowercase()
+        val cleanBase = normalizeBaseName(
+            baseName.ifBlank { targetFilename.substringBeforeLast('.', targetFilename) },
+            cleanExt
+        )
 
-                    var resolvedName = targetFilename
-                    if (!isSlotFreeOnDisk(context, destination, targetFilename, mimeType)) {
-                        val plainName = if (cleanExt.isEmpty()) cleanBase else "$cleanBase.$cleanExt"
-                        val startNum = if (isSlotFreeOnDisk(context, destination, plainName, mimeType)) 1 else 2
-                        for (n in startNum..999) {
-                            val candidate = if (cleanExt.isEmpty()) {
-                                "$cleanBase ($n)"
-                            } else {
-                                "$cleanBase ($n).$cleanExt"
-                            }
-                            if (candidate.equals(targetFilename, ignoreCase = true)) continue
-                            if (isSlotFreeOnDisk(context, destination, candidate, mimeType)) {
-                                resolvedName = candidate
-                                DiagnosticLogger.log(
-                                    context,
-                                    TAG,
-                                    "Hidden collision on $targetFilename -> pre-selected $resolvedName"
-                                )
-                                break
-                            }
-                        }
-                    }
+        if (isSafBacked(context, destination)) {
+            val dir = resolveSafDirForDestination(context, destination, createIfMissing = true)
+                ?: error("Cannot access or create target folder")
 
-                    val cv = ContentValues().apply {
-                        put(MediaStore.MediaColumns.DISPLAY_NAME, resolvedName)
-                        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, "$relDir/")
-                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+            var resolvedName = targetFilename
+            if (findChildCaseInsensitive(dir, resolvedName) != null) {
+                val plainName = if (cleanExt.isEmpty()) cleanBase else "$cleanBase.$cleanExt"
+                val startNum = if (findChildCaseInsensitive(dir, plainName) == null) 1 else 2
+                for (n in startNum..999) {
+                    val candidate = if (cleanExt.isEmpty()) "$cleanBase ($n)" else "$cleanBase ($n).$cleanExt"
+                    if (findChildCaseInsensitive(dir, candidate) == null) {
+                        resolvedName = candidate
+                        break
                     }
-                    val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
-                        ?: error("Could not allocate MediaStore output file")
-                    val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
-                        ?: run {
-                            context.contentResolver.delete(uri, null, null)
-                            error("Could not open output File Descriptor")
-                        }
-                    PreparedOutput(
-                        uri = uri,
-                        pfd = pfd,
-                        displayName = resolvedName,
-                        displayPath = "Download/$subPath/$resolvedName",
-                        isMediaStorePending = true,
-                        baseName = cleanBase,
-                        extension = cleanExt,
-                        relativeSubPath = subPath
-                    )
-                } else {
-                    val dir = File(
-                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                        subPath
-                    ).apply { mkdirs() }
-                    val file = File(dir, targetFilename)
-                    val pfd = ParcelFileDescriptor.open(
-                        file,
-                        ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_TRUNCATE
-                    )
-                    PreparedOutput(
-                        uri = Uri.fromFile(file),
-                        pfd = pfd,
-                        displayName = targetFilename,
-                        displayPath = "Download/$subPath/$targetFilename",
-                        isMediaStorePending = false,
-                        legacyFile = file
-                    )
                 }
             }
+
+            // Use application/octet-stream when MIME could cause DocumentsProvider to append .txt
+            val safMime = if (mimeType.startsWith("text/")) "application/octet-stream" else mimeType
+            val doc = dir.createFile(safMime, resolvedName)
+                ?: error("Could not create output file in selected folder")
+            val pfd = context.contentResolver.openFileDescriptor(doc.uri, "rw")
+                ?: run {
+                    doc.delete()
+                    error("Could not open output file descriptor")
+                }
+            val finalName = doc.name ?: resolvedName
+            return PreparedOutput(
+                uri = doc.uri,
+                pfd = pfd,
+                displayName = finalName,
+                displayPath = "${destination.humanDisplayPath()}/$finalName",
+                isMediaStorePending = false,
+                baseName = cleanBase,
+                extension = cleanExt,
+                relativeSubPath = destination.relativeSubPath()
+            )
+        }
+
+        val subPath = destination.relativeSubPath()
+        val relDir = "${Environment.DIRECTORY_DOWNLOADS}/$subPath"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            var resolvedName = targetFilename
+            if (!isSlotFreeOnDisk(context, destination, targetFilename, mimeType)) {
+                val plainName = if (cleanExt.isEmpty()) cleanBase else "$cleanBase.$cleanExt"
+                val startNum = if (isSlotFreeOnDisk(context, destination, plainName, mimeType)) 1 else 2
+                for (n in startNum..999) {
+                    val candidate = if (cleanExt.isEmpty()) {
+                        "$cleanBase ($n)"
+                    } else {
+                        "$cleanBase ($n).$cleanExt"
+                    }
+                    if (candidate.equals(targetFilename, ignoreCase = true)) continue
+                    if (isSlotFreeOnDisk(context, destination, candidate, mimeType)) {
+                        resolvedName = candidate
+                        DiagnosticLogger.log(
+                            context,
+                            TAG,
+                            "Hidden collision on $targetFilename -> pre-selected $resolvedName"
+                        )
+                        break
+                    }
+                }
+            }
+
+            val cv = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, resolvedName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "$relDir/")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                ?: error("Could not allocate MediaStore output file")
+            val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
+                ?: run {
+                    context.contentResolver.delete(uri, null, null)
+                    error("Could not open output File Descriptor")
+                }
+            return PreparedOutput(
+                uri = uri,
+                pfd = pfd,
+                displayName = resolvedName,
+                displayPath = "Download/$subPath/$resolvedName",
+                isMediaStorePending = true,
+                baseName = cleanBase,
+                extension = cleanExt,
+                relativeSubPath = subPath
+            )
+        } else {
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                subPath
+            ).apply { mkdirs() }
+            val file = File(dir, targetFilename)
+            val pfd = ParcelFileDescriptor.open(
+                file,
+                ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_TRUNCATE
+            )
+            return PreparedOutput(
+                uri = Uri.fromFile(file),
+                pfd = pfd,
+                displayName = targetFilename,
+                displayPath = "Download/$subPath/$targetFilename",
+                isMediaStorePending = false,
+                legacyFile = file
+            )
         }
     }
 
@@ -675,7 +874,7 @@ object StorageManager {
         "wav" -> "audio/wav"
         "mka" -> "audio/x-matroska"
         "srt" -> "application/x-subrip"
-        "ass" -> "text/plain"
+        "ass" -> "application/octet-stream"
         "vtt" -> "text/vtt"
         "sup", "mks" -> "application/octet-stream"
         else -> "application/octet-stream"

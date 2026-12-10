@@ -71,6 +71,15 @@
     <string name="existing_subfolders_label">Manual में मौजूद सब-फ़ोल्डर</string>
     <string name="manual_root_chip">Manual (मुख्य)</string>
     <string name="checking_folder_hint">फ़ोल्डर जांच रहे हैं…</string>
+    <string name="rename_existing_checkbox_fmt">मौजूदा फ़ाइल का नाम भी %1$s करें</string>
+    <string name="saf_rename_blocked_notice">मौजूदा फ़ाइल इस इंस्टॉल के बाहर बनाई या रिनेम की गई है। पूर्ण रिनेम और सटीक पहचान के लिए Download/#/LLME/Media को एक बार फ़ोल्डर एक्सेस दें।</string>
+    <string name="grant_media_folder_btn">फ़ोल्डर एक्सेस दें</string>
+    <string name="revoke_media_folder_btn">एक्सेस हटाएँ</string>
+    <string name="media_folder_access_title">LLME फ़ोल्डर का पूर्ण एक्सेस (SAF)</string>
+    <string name="media_folder_access_granted">सक्रिय · Download/#/LLME/Media में पूर्ण रिनेम व सब-फ़ोल्डर एक्सेस</string>
+    <string name="media_folder_access_not_granted">वैकल्पिक · एक बार एक्सेस दें ताकि बाहरी फ़ाइल मैनेजर से बदली फ़ाइलें भी रिनेम हो सकें</string>
+    <string name="wrong_media_folder_toast">कृपया Download/#/LLME/Media फ़ोल्डर ही चुनें</string>
 </resources>
+
 
 

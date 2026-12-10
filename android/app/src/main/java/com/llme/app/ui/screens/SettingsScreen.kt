@@ -1,6 +1,10 @@
 package com.llme.app.ui.screens
 
 import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -22,16 +26,26 @@ import androidx.core.content.FileProvider
 import com.llme.app.R
 import com.llme.app.data.DiagnosticLogger
 import com.llme.app.data.LlmePreferences
+import com.llme.app.storage.StorageManager
 
 @Composable
 fun SettingsScreen(
     preferences: LlmePreferences,
     engineVersion: String,
+    hasMediaFolderAccess: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
-    onSelectLanguage: (String) -> Unit
+    onSelectLanguage: (String) -> Unit,
+    onGrantMediaRootTree: (Uri) -> Boolean,
+    onRevokeMediaRootAccess: () -> Unit
 ) {
     val context = LocalContext.current
     var showAboutDialog by remember { mutableStateOf(false) }
+    val wrongFolderMsg = stringResource(R.string.wrong_media_folder_toast)
+    val mediaRootPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null && !onGrantMediaRootTree(uri)) {
+            Toast.makeText(context, wrongFolderMsg, Toast.LENGTH_LONG).show()
+        }
+    }
 
     if (showAboutDialog) {
         AlertDialog(
@@ -53,7 +67,7 @@ fun SettingsScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Version: 0.1.0-alpha.13")
+                    Text("Version: 0.1.0-alpha.14")
                     Text("Engine: $engineVersion", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
                     Text(
@@ -155,6 +169,41 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.media_folder_access_title), fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (hasMediaFolderAccess) {
+                                stringResource(R.string.media_folder_access_granted)
+                            } else {
+                                stringResource(R.string.media_folder_access_not_granted)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (hasMediaFolderAccess) {
+                                OutlinedButton(
+                                    onClick = onRevokeMediaRootAccess,
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text(stringResource(R.string.revoke_media_folder_btn))
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = {
+                                        val hint = StorageManager.ensureMediaRootExistsAndBuildHintUri(context)
+                                        mediaRootPicker.launch(hint)
+                                    },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text(stringResource(R.string.grant_media_folder_btn))
+                                }
+                            }
+                        }
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

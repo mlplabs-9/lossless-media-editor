@@ -71,6 +71,15 @@
     <string name="existing_subfolders_label">Existing subfolders in Manual</string>
     <string name="manual_root_chip">Manual (Root)</string>
     <string name="checking_folder_hint">Checking folder…</string>
+    <string name="rename_existing_checkbox_fmt">Also rename existing file to %1$s</string>
+    <string name="saf_rename_blocked_notice">Existing file was created or renamed outside this install. Grant one-time folder access to Download/#/LLME/Media to enable full renaming and instant detection.</string>
+    <string name="grant_media_folder_btn">Grant Folder Access</string>
+    <string name="revoke_media_folder_btn">Revoke</string>
+    <string name="media_folder_access_title">Full LLME Folder Access (SAF)</string>
+    <string name="media_folder_access_granted">Enabled · full rename &amp; subfolder access in Download/#/LLME/Media</string>
+    <string name="media_folder_access_not_granted">Optional · grant once so files renamed in external file managers can be renamed too</string>
+    <string name="wrong_media_folder_toast">Please select the Download/#/LLME/Media folder</string>
 </resources>
+
 
 

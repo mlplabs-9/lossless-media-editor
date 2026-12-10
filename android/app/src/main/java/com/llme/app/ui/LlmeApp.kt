@@ -25,7 +25,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import android.content.ContextWrapper
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.llme.app.storage.StorageManager
 import com.llme.app.R
 import com.llme.app.service.ProcessingCoordinator
 import com.llme.app.ui.components.SaveAndProgressOverlay
@@ -50,6 +55,21 @@ fun LlmeApp(viewModel: LlmeViewModel) {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.openMediaUri(uri, switchToWorkspace = true)
+    }
+
+    DisposableEffect(context) {
+        val owner = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<LifecycleOwner>()
+            .firstOrNull()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshActiveSaveSheetIfOpen()
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose {
+            owner?.lifecycle?.removeObserver(observer)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -230,6 +250,7 @@ fun LlmeApp(viewModel: LlmeViewModel) {
                     onUpdateManualSubFolder = viewModel::updateManualSubFolder,
                     onSelectManualSubFolder = viewModel::selectExistingManualSubfolder,
                     onPickExternalTree = viewModel::setExternalFolderUri,
+                    onGrantMediaRootTree = viewModel::setMediaRootFolderUri,
                     onConfirmSave = viewModel::confirmAndStartSave,
                     onInspectOutput = { outUri ->
                         viewModel.dismissSaveSheet()
@@ -276,11 +297,20 @@ private fun ScreenHost(
             onSaveRemux = viewModel::openRemuxSaveDialog,
             onGoHome = { viewModel.selectTab(AppTab.HOME) }
         )
-        AppTab.SETTINGS -> SettingsScreen(
-            preferences = prefs,
-            engineVersion = ui.engineVersion,
-            onToggleDarkTheme = viewModel::setDarkTheme,
-            onSelectLanguage = viewModel::setLanguage
-        )
+        AppTab.SETTINGS -> {
+            val ctx = LocalContext.current
+            val hasMediaAccess = remember(prefs.mediaRootTreeUri) {
+                StorageManager.getValidMediaRootUri(ctx, prefs.mediaRootTreeUri) != null
+            }
+            SettingsScreen(
+                preferences = prefs,
+                engineVersion = ui.engineVersion,
+                hasMediaFolderAccess = hasMediaAccess,
+                onToggleDarkTheme = viewModel::setDarkTheme,
+                onSelectLanguage = viewModel::setLanguage,
+                onGrantMediaRootTree = viewModel::setMediaRootFolderUri,
+                onRevokeMediaRootAccess = viewModel::revokeMediaRootFolderAccess
+            )
+        }
     }
 }

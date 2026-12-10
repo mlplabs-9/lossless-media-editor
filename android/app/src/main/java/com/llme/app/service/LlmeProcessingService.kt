@@ -195,16 +195,6 @@ class LlmeProcessingService : Service() {
                 "Starting remux: tracks=${config.keepIndices} fmt=${config.muxerFormat} out=${config.targetFilename}"
             )
 
-            // 1. Optional 2nd-save rename of existing file to (1) — safe fallback if OS denies
-            if (config.existingToRenameFrom != null && config.existingToRenameTo != null) {
-                StorageManager.tryRenameExistingToOne(
-                    this,
-                    config.destination,
-                    config.existingToRenameFrom,
-                    config.existingToRenameTo
-                )
-            }
-
             // 2. Open input FD (Zero-Cache) and allocate atomic output FD
             val inPfd = contentResolver.openFileDescriptor(config.inputUri, "r")
                 ?: error("Unable to open source media file")
@@ -285,6 +275,16 @@ class LlmeProcessingService : Service() {
 
             // 3. Atomic commit (IS_PENDING = 0) with post-finalize naming verification
             val finalized = StorageManager.finalizeOutput(this, outObj)
+
+            // 3b. Rename existing plain file ONLY after the new lossless file succeeded (never on cancel/error)
+            if (config.existingToRenameFrom != null && config.existingToRenameTo != null) {
+                StorageManager.tryRenameExistingToOne(
+                    this,
+                    config.destination,
+                    config.existingToRenameFrom,
+                    config.existingToRenameTo
+                )
+            }
             val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
             val finalSize = StorageManager.queryFileSize(this, outObj.uri)
                 .takeIf { it > 0L } ?: stats.bytesWritten.toLong()

@@ -220,62 +220,78 @@ pub fn resolve_duplicate_name(
     rename_existing_to_1: bool,
     can_rename_existing: bool,
 ) -> DuplicatePlan {
-    let ext_clean = extension.trim_start_matches('.').to_lowercase();
-    let clean = truncate_utf8_bytes(&sanitize_filename(base_name), 255usize.saturating_sub(ext_clean.len() + 10).max(16));
-    let ext = ext_clean;
-    let lower_set: HashSet<String> = existing_names.iter().map(|s| s.to_lowercase()).collect();
+    let ext = extension.trim_start_matches('.').to_lowercase();
+    let max_base = 255usize.saturating_sub(ext.len() + 10).max(16);
+    let clean = truncate_utf8_bytes(&sanitize_filename(base_name), max_base);
+    let safe_base = if clean.is_empty() { "output" } else { &clean };
 
-    let fmt_plain = |b: &str| {
-        if ext.is_empty() { b.to_string() } else { format!("{b}.{ext}") }
+    let format_name = |suffix: Option<u32>| -> String {
+        match (suffix, ext.is_empty()) {
+            (None, true) => safe_base.to_string(),
+            (None, false) => format!("{safe_base}.{ext}"),
+            (Some(n), true) => format!("{safe_base} ({n})"),
+            (Some(n), false) => format!("{safe_base} ({n}).{ext}"),
+        }
     };
-    let fmt_num = |n: u32| {
-        if ext.is_empty() { format!("{clean} ({n})") } else { format!("{clean} ({n}).{ext}") }
+
+    let plain_lower = format_name(None).to_lowercase();
+    let prefix_lower = format!("{} (", safe_base.to_lowercase());
+    let suffix_lower = if ext.is_empty() {
+        ")".to_string()
+    } else {
+        format!(").{ext}")
     };
 
-    let plain_name = fmt_plain(&clean);
-    let has_plain = lower_set.contains(&plain_name.to_lowercase());
-    let has_one = lower_set.contains(&fmt_num(1).to_lowercase());
+    let mut has_plain = false;
+    let mut used_nums = HashSet::<u32>::new();
 
-    let prefix_l = format!("{} (", clean.to_lowercase());
-    let suffix_l = if ext.is_empty() { ")".to_string() } else { format!(").{ext}") };
-    let mut highest_num: u32 = if has_one { 1 } else { 0 };
-    for name in &lower_set {
-        if let Some(rest) = name.strip_prefix(&prefix_l).and_then(|s| s.strip_suffix(&suffix_l)) {
-            if let Ok(n) = rest.parse::<u32>() {
-                if n > highest_num {
-                    highest_num = n;
+    for name in existing_names {
+        let lower = name.trim().to_lowercase();
+        if lower == plain_lower {
+            has_plain = true;
+            continue;
+        }
+        if lower.starts_with(&prefix_lower) && lower.ends_with(&suffix_lower) {
+            let mid_start = prefix_lower.len();
+            let mid_end = lower.len().saturating_sub(suffix_lower.len());
+            if mid_start < mid_end {
+                if let Ok(n) = lower[mid_start..mid_end].parse::<u32>() {
+                    if n >= 1 {
+                        used_nums.insert(n);
+                    }
                 }
             }
         }
     }
 
-    if !has_plain && highest_num == 0 {
+    if !has_plain && used_nums.is_empty() {
         return DuplicatePlan {
-            target_filename: plain_name,
+            target_filename: format_name(None),
             show_rename_checkbox: false,
             rename_existing_to: None,
         };
     }
 
-    if has_plain && highest_num == 0 {
+    if has_plain && used_nums.is_empty() {
         let rename_to = if rename_existing_to_1 && can_rename_existing {
-            Some(fmt_num(1))
+            Some(format_name(Some(1)))
         } else {
             None
         };
         return DuplicatePlan {
-            target_filename: fmt_num(2),
-            show_rename_checkbox: true,
+            target_filename: format_name(Some(2)),
+            show_rename_checkbox: can_rename_existing,
             rename_existing_to: rename_to,
         };
     }
 
-    let mut next = highest_num.saturating_add(1).max(2);
-    while lower_set.contains(&fmt_num(next).to_lowercase()) {
-        next = next.saturating_add(1);
+    let mut next = 2u32;
+    while used_nums.contains(&next) {
+        next += 1;
     }
+
     DuplicatePlan {
-        target_filename: fmt_num(next),
+        target_filename: format_name(Some(next)),
         show_rename_checkbox: false,
         rename_existing_to: None,
     }

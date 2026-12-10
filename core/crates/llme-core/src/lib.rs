@@ -168,6 +168,66 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_rules_fill_lowest_gap_starting_at_2() {
+        // Plain + (3) + (4) -> should pick (2), never (5)
+        let p1 = resolve_duplicate_name(
+            &[
+                "movie_llme.mkv".to_string(),
+                "movie_llme (3).mkv".to_string(),
+                "movie_llme (4).mkv".to_string(),
+            ],
+            "movie_llme",
+            "mkv",
+            true,
+            true,
+        );
+        assert_eq!(p1.target_filename, "movie_llme (2).mkv");
+        assert!(!p1.show_rename_checkbox);
+
+        // Hidden plain (Scoped Storage) + visible (3) + (4) -> still picks (2)
+        let p2 = resolve_duplicate_name(
+            &[
+                "movie_llme (3).mkv".to_string(),
+                "movie_llme (4).mkv".to_string(),
+            ],
+            "movie_llme",
+            "mkv",
+            true,
+            true,
+        );
+        assert_eq!(p2.target_filename, "movie_llme (2).mkv");
+
+        // Once (2), (3), (4) exist -> picks (5)
+        let p3 = resolve_duplicate_name(
+            &[
+                "movie_llme.mkv".to_string(),
+                "movie_llme (2).mkv".to_string(),
+                "movie_llme (3).mkv".to_string(),
+                "movie_llme (4).mkv".to_string(),
+            ],
+            "movie_llme",
+            "mkv",
+            true,
+            true,
+        );
+        assert_eq!(p3.target_filename, "movie_llme (5).mkv");
+
+        // Middle gap: (1), (2), (4) -> picks (3)
+        let p4 = resolve_duplicate_name(
+            &[
+                "movie_llme (1).mkv".to_string(),
+                "movie_llme (2).mkv".to_string(),
+                "movie_llme (4).mkv".to_string(),
+            ],
+            "movie_llme",
+            "mkv",
+            true,
+            true,
+        );
+        assert_eq!(p4.target_filename, "movie_llme (3).mkv");
+    }
+
+    #[test]
     fn hide_folder_path_toggle_redacts_complete_path() {
         let info = MediaInfo {
             file_name: "demo.mkv".to_string(),

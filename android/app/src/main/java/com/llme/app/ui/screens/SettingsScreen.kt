@@ -67,7 +67,7 @@ fun SettingsScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Version: 0.1.0-alpha.14")
+                    Text("Version: 0.1.0-alpha.15")
                     Text("Engine: $engineVersion", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
                     Text(

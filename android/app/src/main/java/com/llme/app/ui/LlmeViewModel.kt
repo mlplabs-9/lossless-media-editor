@@ -443,6 +443,7 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         StorageManager.tryTakePersistableReadWritePermission(appContext, treeUri)
         viewModelScope.launch {
             prefsStore.setMediaRootTreeUri(treeUri.toString())
+            prefsStore.setFolderAccessPromptDismissed(true)
         }
         _uiState.update { state ->
             val current = state.saveSheet ?: return@update state
@@ -457,6 +458,12 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             scheduleDestinationRefresh(debounceMs = 0L, refreshManualFolders = true)
         }
         return true
+    }
+
+    fun dismissFolderAccessPrompt() {
+        viewModelScope.launch {
+            prefsStore.setFolderAccessPromptDismissed(true)
+        }
     }
 
     fun revokeMediaRootFolderAccess() {

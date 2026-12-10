@@ -327,16 +327,21 @@ private fun SaveAndProgressBody(
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
-                } else if (
+                }
+
+                if (
                     !sheetState.isCheckingDestination &&
-                    sheetState.hasPlainInDest &&
-                    !sheetState.canRenameExisting &&
                     sheetState.locationMode != SaveLocationMode.EXTERNAL_SAF &&
                     sheetState.mediaRootTreeUri == null
                 ) {
+                    val isBlocked = sheetState.hasPlainInDest && !sheetState.canRenameExisting
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        color = if (isBlocked) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -344,9 +349,19 @@ private fun SaveAndProgressBody(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = stringResource(R.string.saf_rename_blocked_notice),
+                                text = stringResource(
+                                    if (isBlocked) {
+                                        R.string.saf_rename_blocked_notice
+                                    } else {
+                                        R.string.saf_save_optional_hint
+                                    }
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                color = if (isBlocked) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                             FilledTonalButton(
                                 onClick = {

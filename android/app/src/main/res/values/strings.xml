@@ -79,7 +79,12 @@
     <string name="media_folder_access_granted">Enabled · full rename &amp; subfolder access in Download/#/LLME/Media</string>
     <string name="media_folder_access_not_granted">Optional · grant once so files renamed in external file managers can be renamed too</string>
     <string name="wrong_media_folder_toast">Please select the Download/#/LLME/Media folder</string>
+    <string name="first_launch_folder_title">Allow LLME Folder Access?</string>
+    <string name="first_launch_folder_body">Grant one-time access to the LLME output folder so duplicate numbering, Manual subfolders, and file renaming work smoothly even after external file manager edits. You can skip this and grant it later while saving or in Settings.</string>
+    <string name="not_now_btn">Don't Allow</string>
+    <string name="saf_save_optional_hint">Optional: grant one-time access to Download/#/LLME/Media for full duplicate renaming and subfolder detection.</string>
 </resources>
+
 
 
 

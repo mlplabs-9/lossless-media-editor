@@ -3,6 +3,7 @@ package com.llme.app.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -21,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +57,15 @@ fun LlmeApp(viewModel: LlmeViewModel) {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.openMediaUri(uri, switchToWorkspace = true)
+    }
+
+    val wrongFolderMsg = stringResource(R.string.wrong_media_folder_toast)
+    val firstLaunchFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null && !viewModel.setMediaRootFolderUri(uri)) {
+            Toast.makeText(context, wrongFolderMsg, Toast.LENGTH_LONG).show()
+        }
     }
 
     DisposableEffect(context) {
@@ -257,6 +268,54 @@ fun LlmeApp(viewModel: LlmeViewModel) {
                         viewModel.openMediaUri(outUri, switchToWorkspace = true)
                     },
                     onDismiss = viewModel::dismissSaveSheet
+                )
+            }
+
+            val hasValidMediaAccess = remember(prefs.mediaRootTreeUri) {
+                StorageManager.getValidMediaRootUri(context, prefs.mediaRootTreeUri) != null
+            }
+            if (prefs.isLoaded && !prefs.folderAccessPromptDismissed && !hasValidMediaAccess) {
+                AlertDialog(
+                    onDismissRequest = { viewModel.dismissFolderAccessPrompt() },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = null
+                        )
+                    },
+                    title = {
+                        Text(text = stringResource(R.string.first_launch_folder_title))
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.first_launch_folder_body),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = "Download/#/LLME/Media",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val hint = StorageManager.ensureMediaRootExistsAndBuildHintUri(context)
+                                firstLaunchFolderPicker.launch(hint)
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(stringResource(R.string.grant_media_folder_btn))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { viewModel.dismissFolderAccessPrompt() }) {
+                            Text(stringResource(R.string.not_now_btn))
+                        }
+                    }
                 )
             }
         }

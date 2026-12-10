@@ -79,7 +79,12 @@
     <string name="media_folder_access_granted">सक्रिय · Download/#/LLME/Media में पूर्ण रिनेम व सब-फ़ोल्डर एक्सेस</string>
     <string name="media_folder_access_not_granted">वैकल्पिक · एक बार एक्सेस दें ताकि बाहरी फ़ाइल मैनेजर से बदली फ़ाइलें भी रिनेम हो सकें</string>
     <string name="wrong_media_folder_toast">कृपया Download/#/LLME/Media फ़ोल्डर ही चुनें</string>
+    <string name="first_launch_folder_title">LLME फ़ोल्डर का एक्सेस दें?</string>
+    <string name="first_launch_folder_body">LLME आउटपुट फ़ोल्डर को एक बार एक्सेस देने से डुप्लीकेट नंबरिंग, Manual सब-फ़ोल्डर और बाहरी फ़ाइल मैनेजर से बदली फ़ाइलों का रिनेम भी सही काम करता है। आप चाहें तो अभी मना कर सकते हैं और बाद में सेव करते समय या सेटिंग्स से अनुमति दे सकते हैं।</string>
+    <string name="not_now_btn">अनुमति न दें</string>
+    <string name="saf_save_optional_hint">वैकल्पिक: पूर्ण डुप्लीकेट रिनेम और सब-फ़ोल्डर पहचान के लिए Download/#/LLME/Media को एक बार एक्सेस दे सकते हैं।</string>
 </resources>
+
 
 
 

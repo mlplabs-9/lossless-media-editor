@@ -25,7 +25,9 @@ data class LlmePreferences(
     val languageTag: String = "en",
     val hideFolderPathOnExport: Boolean = true,
     val recentFiles: List<RecentFileEntry> = emptyList(),
-    val mediaRootTreeUri: String? = null
+    val mediaRootTreeUri: String? = null,
+    val folderAccessPromptDismissed: Boolean = false,
+    val isLoaded: Boolean = false
 )
 
 class PreferencesStore(private val context: Context) {
@@ -35,6 +37,7 @@ class PreferencesStore(private val context: Context) {
         val HIDE_PATH = booleanPreferencesKey("hide_folder_path")
         val RECENTS_JSON = stringPreferencesKey("recent_files_json")
         val MEDIA_ROOT_TREE_URI = stringPreferencesKey("media_root_tree_uri")
+        val FOLDER_PROMPT_DISMISSED = booleanPreferencesKey("folder_access_prompt_dismissed")
     }
 
     val preferencesFlow: Flow<LlmePreferences> = context.llmeDataStore.data.map { prefs ->
@@ -43,7 +46,9 @@ class PreferencesStore(private val context: Context) {
             languageTag = prefs[Keys.LANGUAGE] ?: "en",
             hideFolderPathOnExport = prefs[Keys.HIDE_PATH] ?: true,
             recentFiles = parseRecents(prefs[Keys.RECENTS_JSON]),
-            mediaRootTreeUri = prefs[Keys.MEDIA_ROOT_TREE_URI]
+            mediaRootTreeUri = prefs[Keys.MEDIA_ROOT_TREE_URI],
+            folderAccessPromptDismissed = prefs[Keys.FOLDER_PROMPT_DISMISSED] ?: false,
+            isLoaded = true
         )
     }
 
@@ -57,6 +62,10 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setHideFolderPath(enabled: Boolean) {
         context.llmeDataStore.edit { it[Keys.HIDE_PATH] = enabled }
+    }
+
+    suspend fun setFolderAccessPromptDismissed(dismissed: Boolean) {
+        context.llmeDataStore.edit { it[Keys.FOLDER_PROMPT_DISMISSED] = dismissed }
     }
 
     suspend fun setMediaRootTreeUri(uriString: String?) {

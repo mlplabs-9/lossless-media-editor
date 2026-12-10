@@ -601,7 +601,7 @@ object StorageManager {
         return VerifiedDuplicateResult(known, plan, canRenameExisting = plainOwned, hasPlainFile = hasPlain)
     }
 
-    fun tryRenameExistingToOne(
+    fun tryRenameExistingFile(
         context: Context,
         destination: SaveDestination,
         existingName: String,

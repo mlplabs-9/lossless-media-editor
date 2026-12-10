@@ -71,7 +71,7 @@ fun SaveAndProgressOverlay(
                     onToggleRenameExisting = onToggleRenameExisting,
                     onSelectLocationMode = onSelectLocationMode,
                     onUpdateManualSubFolder = onUpdateManualSubFolder,
-                onSelectManualSubFolder = onSelectManualSubFolder,
+                    onSelectManualSubFolder = onSelectManualSubFolder,
                     onPickExternalTree = onPickExternalTree,
                     onGrantMediaRootTree = onGrantMediaRootTree,
                     onConfirmSave = onConfirmSave,

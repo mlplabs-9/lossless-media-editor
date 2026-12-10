@@ -278,7 +278,7 @@ class LlmeProcessingService : Service() {
 
             // 3b. Rename existing plain file ONLY after the new lossless file succeeded (never on cancel/error)
             if (config.existingToRenameFrom != null && config.existingToRenameTo != null) {
-                StorageManager.tryRenameExistingToOne(
+                StorageManager.tryRenameExistingFile(
                     this,
                     config.destination,
                     config.existingToRenameFrom,

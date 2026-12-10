@@ -10,7 +10,6 @@
     <string name="browse_files_btn">सिस्टम फ़ाइलें खोलें</string>
     <string name="recent_files_title">हाल की फ़ाइलें</string>
     <string name="recent_files_empty">अभी कोई हाल की फ़ाइल नहीं है। ट्रैक जांचने या निकालने के लिए कोई मीडिया फ़ाइल चुनें।</string>
-    <string name="missing_file_msg">यह फ़ाइल अब उपलब्ध नहीं है या हटा दी गई है।</string>
     <string name="remove_entry">हटाएँ</string>
 
     <string name="tab_mediainfo">मीडिया इन्फ़ो</string>
@@ -25,11 +24,6 @@
     <string name="copy_with_label">लेबल सहित कॉपी करें</string>
     <string name="copied_toast">क्लिपबोर्ड पर कॉपी हो गया</string>
 
-    <string name="section_general">सामान्य जानकारी</string>
-    <string name="section_video">वीडियो</string>
-    <string name="section_audio">ऑडियो</string>
-    <string name="section_subtitles">सबटाइटल</string>
-    <string name="section_chapters_attachments">चैप्टर और अटैचमेंट</string>
 
     <string name="extract_track">निकालें</string>
     <string name="save_new_file">नई फ़ाइल सेव करें</string>
@@ -45,7 +39,6 @@
     <string name="manual_subfolder_label">Manual के अंदर वैकल्पिक सब-फ़ोल्डर</string>
     <string name="choose_external_folder">फ़ोल्डर चुनें</string>
     <string name="duplicate_notice">इस नाम की फ़ाइल पहले से मौजूद है। नई फ़ाइल %1$s नाम से सेव होगी</string>
-    <string name="rename_existing_checkbox">मौजूदा फ़ाइल का नाम भी (1) करें</string>
     <string name="storage_check_fmt">अनुमानित ज़रूरत: %1$s  ·  उपलब्ध: %2$s</string>
     <string name="insufficient_space_err">चुनी गई जगह पर पर्याप्त खाली स्टोरेज नहीं है।</string>
     <string name="cancel_btn">रद्द करें</string>
@@ -84,7 +77,3 @@
     <string name="not_now_btn">अनुमति न दें</string>
     <string name="saf_save_optional_hint">वैकल्पिक: पूर्ण डुप्लीकेट रिनेम और सब-फ़ोल्डर पहचान के लिए Download/#/LLME/Media को एक बार एक्सेस दे सकते हैं।</string>
 </resources>
-
-
-
-

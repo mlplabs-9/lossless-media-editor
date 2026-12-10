@@ -31,8 +31,18 @@ pub fn file_stem_and_ext(filename: &str) -> (String, String) {
 fn is_mp4_compatible(track: &TrackInfo) -> bool {
     matches!(
         track.codec_name.as_str(),
-        "h264" | "hevc" | "av1" | "mpeg4" | "vp9"
-            | "aac" | "mp3" | "ac3" | "eac3" | "opus" | "flac" | "alac"
+        "h264"
+            | "hevc"
+            | "av1"
+            | "mpeg4"
+            | "vp9"
+            | "aac"
+            | "mp3"
+            | "ac3"
+            | "eac3"
+            | "opus"
+            | "flac"
+            | "alac"
             | "mov_text"
     )
 }
@@ -57,7 +67,11 @@ fn build_safe_base(stem: &str, suffix: &str, ext: &str) -> String {
     let reserve = suffix.len() + ext.len() + 10;
     let max_stem = 255usize.saturating_sub(reserve).max(16);
     let trimmed_stem = truncate_utf8_bytes(&sanitize_filename(stem), max_stem);
-    let safe_stem = if trimmed_stem.is_empty() { "output" } else { &trimmed_stem };
+    let safe_stem = if trimmed_stem.is_empty() {
+        "output"
+    } else {
+        &trimmed_stem
+    };
     format!("{safe_stem}{suffix}")
 }
 
@@ -104,7 +118,12 @@ pub fn plan_remux_output(info: &MediaInfo, keep_indices: &[i32]) -> OutputPlan {
         } else if in_ext == "mov" && kept.iter().all(|t| is_mp4_compatible(t)) {
             ("mov", "mov")
         } else if in_ext == "webm"
-            && kept.iter().all(|t| matches!(t.codec_name.as_str(), "vp8" | "vp9" | "av1" | "opus" | "vorbis" | "webvtt"))
+            && kept.iter().all(|t| {
+                matches!(
+                    t.codec_name.as_str(),
+                    "vp8" | "vp9" | "av1" | "opus" | "vorbis" | "webvtt"
+                )
+            })
         {
             ("webm", "webm")
         } else {

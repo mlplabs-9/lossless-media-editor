@@ -10,7 +10,6 @@
     <string name="browse_files_btn">Browse System Files</string>
     <string name="recent_files_title">Recent Files</string>
     <string name="recent_files_empty">No recent files yet. Pick a media file to inspect or extract tracks.</string>
-    <string name="missing_file_msg">File is no longer accessible or was moved.</string>
     <string name="remove_entry">Remove</string>
 
     <string name="tab_mediainfo">MediaInfo</string>
@@ -25,11 +24,6 @@
     <string name="copy_with_label">Copy with Label</string>
     <string name="copied_toast">Copied to clipboard</string>
 
-    <string name="section_general">General</string>
-    <string name="section_video">Video</string>
-    <string name="section_audio">Audio</string>
-    <string name="section_subtitles">Subtitles</string>
-    <string name="section_chapters_attachments">Chapters &amp; Attachments</string>
 
     <string name="extract_track">Extract</string>
     <string name="save_new_file">Save New File</string>
@@ -45,7 +39,6 @@
     <string name="manual_subfolder_label">Optional Subfolder inside Manual</string>
     <string name="choose_external_folder">Choose Folder</string>
     <string name="duplicate_notice">A file with this name already exists. New file will save as %1$s</string>
-    <string name="rename_existing_checkbox">Also rename existing file to (1)</string>
     <string name="storage_check_fmt">Est. Required: %1$s  ·  Available: %2$s</string>
     <string name="insufficient_space_err">Not enough free storage space in selected destination.</string>
     <string name="cancel_btn">Cancel</string>
@@ -84,7 +77,3 @@
     <string name="not_now_btn">Don\'t Allow</string>
     <string name="saf_save_optional_hint">Optional: grant one-time access to Download/#/LLME/Media for full duplicate renaming and subfolder detection.</string>
 </resources>
-
-
-
-

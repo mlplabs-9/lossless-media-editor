@@ -24,19 +24,57 @@ fn generate_multitrack_mkv(dir: &Path, filename: &str) -> PathBuf {
     let out_mkv = dir.join(filename);
     let status = Command::new("ffmpeg")
         .args([
-            "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "lavfi", "-i", "testsrc=duration=6:size=640x360:rate=30",
-            "-f", "lavfi", "-i", "sine=frequency=440:duration=6:sample_rate=48000",
-            "-f", "lavfi", "-i", "sine=frequency=880:duration=6:sample_rate=48000",
-            "-i", srt_path.to_str().unwrap(),
-            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
-            "-c:v", "mpeg4", "-b:v", "800k",
-            "-c:a:0", "aac", "-b:a:0", "128k",
-            "-c:a:1", "flac",
-            "-c:s", "subrip",
-            "-metadata:s:a:0", "language=hin", "-metadata:s:a:0", "title=Hindi Stereo",
-            "-metadata:s:a:1", "language=eng", "-metadata:s:a:1", "title=English FLAC",
-            "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=English Sub",
+            "-nostdin",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=6:size=640x360:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=6:sample_rate=48000",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:duration=6:sample_rate=48000",
+            "-i",
+            srt_path.to_str().unwrap(),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-map",
+            "3:s",
+            "-c:v",
+            "mpeg4",
+            "-b:v",
+            "800k",
+            "-c:a:0",
+            "aac",
+            "-b:a:0",
+            "128k",
+            "-c:a:1",
+            "flac",
+            "-c:s",
+            "subrip",
+            "-metadata:s:a:0",
+            "language=hin",
+            "-metadata:s:a:0",
+            "title=Hindi Stereo",
+            "-metadata:s:a:1",
+            "language=eng",
+            "-metadata:s:a:1",
+            "title=English FLAC",
+            "-metadata:s:s:0",
+            "language=eng",
+            "-metadata:s:s:0",
+            "title=English Sub",
             out_mkv.to_str().unwrap(),
         ])
         .status()
@@ -57,15 +95,27 @@ fn end_to_end_probe_remux_and_extract_on_unicode_file() {
     assert_eq!(info.subtitle_count(), 1);
     assert!(info.duration_us >= 5_500_000);
 
-    let video = info.tracks.iter().find(|t| t.kind == TrackKind::Video).unwrap();
+    let video = info
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Video)
+        .unwrap();
     assert_eq!((video.width, video.height), (640, 360));
 
-    let audios: Vec<_> = info.tracks.iter().filter(|t| t.kind == TrackKind::Audio).collect();
+    let audios: Vec<_> = info
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Audio)
+        .collect();
     assert_eq!(audios[0].language, "hin");
     assert_eq!(audios[0].title, "Hindi Stereo");
     assert_eq!(audios[1].language, "eng");
 
-    let sub = info.tracks.iter().find(|t| t.kind == TrackKind::Subtitle).unwrap();
+    let sub = info
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Subtitle)
+        .unwrap();
     assert!(!sub.is_bitmap_subtitle);
 
     let report = format_mediainfo_report(&info, Some(input.to_str().unwrap()), true);
@@ -77,8 +127,15 @@ fn end_to_end_probe_remux_and_extract_on_unicode_file() {
     let remux_plan = plan_remux_output(&info, &keep);
     assert_eq!(remux_plan.extension, "mkv");
     let remux_out = dir.join(format!("{}.{}", remux_plan.base_name, remux_plan.extension));
-    let stats = remux_path(&input, &remux_out, Some(&remux_plan.muxer_format), &keep, None, |_| {})
-        .expect("remux video + 1 audio");
+    let stats = remux_path(
+        &input,
+        &remux_out,
+        Some(&remux_plan.muxer_format),
+        &keep,
+        None,
+        |_| {},
+    )
+    .expect("remux video + 1 audio");
     assert!(stats.bytes_written > 0 && stats.packets_copied > 100);
 
     let remux_info = inspect_path(&remux_out).expect("probe remuxed output");
@@ -91,8 +148,15 @@ fn end_to_end_probe_remux_and_extract_on_unicode_file() {
     let a_plan = plan_extract_output(&info, audios[0]);
     assert_eq!(a_plan.extension, "m4a");
     let a_out = dir.join(format!("{}.{}", a_plan.base_name, a_plan.extension));
-    remux_path(&input, &a_out, Some(&a_plan.muxer_format), &[audios[0].stream_index], None, |_| {})
-        .expect("extract AAC to m4a");
+    remux_path(
+        &input,
+        &a_out,
+        Some(&a_plan.muxer_format),
+        &[audios[0].stream_index],
+        None,
+        |_| {},
+    )
+    .expect("extract AAC to m4a");
     let a_info = inspect_path(&a_out).expect("probe extracted m4a");
     assert_eq!(a_info.video_count(), 0);
     assert_eq!(a_info.audio_count(), 1);
@@ -101,8 +165,15 @@ fn end_to_end_probe_remux_and_extract_on_unicode_file() {
     let s_plan = plan_extract_output(&info, sub);
     assert_eq!(s_plan.extension, "srt");
     let s_out = dir.join(format!("{}.{}", s_plan.base_name, s_plan.extension));
-    remux_path(&input, &s_out, Some(&s_plan.muxer_format), &[sub.stream_index], None, |_| {})
-        .expect("extract subtitle to srt");
+    remux_path(
+        &input,
+        &s_out,
+        Some(&s_plan.muxer_format),
+        &[sub.stream_index],
+        None,
+        |_| {},
+    )
+    .expect("extract subtitle to srt");
     let srt_text = fs::read_to_string(&s_out).expect("read extracted srt");
     assert!(srt_text.contains("Hello LLME") && srt_text.contains("नमस्ते लद्दाख"));
 
@@ -116,12 +187,22 @@ fn negative_edge_cases_corrupt_empty_and_midflight_cancel() {
     // 1. Empty 0-byte file
     let empty_file = dir.join("empty.mkv");
     fs::write(&empty_file, b"").unwrap();
-    assert!(matches!(inspect_path(&empty_file), Err(LlmeError::InvalidMedia(_))));
+    assert!(matches!(
+        inspect_path(&empty_file),
+        Err(LlmeError::InvalidMedia(_))
+    ));
 
     // 2. Corrupt garbage bytes
     let corrupt_file = dir.join("corrupt.mp4");
-    fs::write(&corrupt_file, vec![0xDE, 0xAD, 0xBE, 0xEF, 0x42, 0x99, 0x00, 0x11]).unwrap();
-    assert!(matches!(inspect_path(&corrupt_file), Err(LlmeError::InvalidMedia(_))));
+    fs::write(
+        &corrupt_file,
+        vec![0xDE, 0xAD, 0xBE, 0xEF, 0x42, 0x99, 0x00, 0x11],
+    )
+    .unwrap();
+    assert!(matches!(
+        inspect_path(&corrupt_file),
+        Err(LlmeError::InvalidMedia(_))
+    ));
 
     // 3. Mid-flight Cancel triggers clean abort & deletes incomplete output file
     let valid = generate_multitrack_mkv(&dir, "cancel_src.mkv");
@@ -129,13 +210,23 @@ fn negative_edge_cases_corrupt_empty_and_midflight_cancel() {
     let token = CancelToken::new();
     let token_in_cb = token.clone();
 
-    let res = remux_path(&valid, &cancel_out, Some("matroska"), &[0, 1, 2], Some(&token), |p| {
-        if p.packets_copied >= 128 {
-            token_in_cb.cancel();
-        }
-    });
+    let res = remux_path(
+        &valid,
+        &cancel_out,
+        Some("matroska"),
+        &[0, 1, 2],
+        Some(&token),
+        |p| {
+            if p.packets_copied >= 128 {
+                token_in_cb.cancel();
+            }
+        },
+    );
     assert_eq!(res, Err(LlmeError::Cancelled));
-    assert!(!cancel_out.exists(), "incomplete file must be deleted on cancel");
+    assert!(
+        !cancel_out.exists(),
+        "incomplete file must be deleted on cancel"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -146,12 +237,33 @@ fn bframe_mkv_remux_and_clean_format_name() {
     let src = dir.join("movie_bframes.mkv");
     let status = Command::new("ffmpeg")
         .args([
-            "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "lavfi", "-i", "testsrc2=duration=4:size=640x360:rate=24",
-            "-f", "lavfi", "-i", "sine=frequency=440:duration=4:sample_rate=48000",
-            "-map", "0:v", "-map", "1:a",
-            "-c:v", "mpeg4", "-bf", "3", "-b:v", "900k",
-            "-c:a", "aac", "-b:a", "128k",
+            "-nostdin",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=duration=4:size=640x360:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=4:sample_rate=48000",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:v",
+            "mpeg4",
+            "-bf",
+            "3",
+            "-b:v",
+            "900k",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
             src.to_str().unwrap(),
         ])
         .status()

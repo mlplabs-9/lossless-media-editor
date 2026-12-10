@@ -2,6 +2,7 @@ package com.llme.app.data
 
 import android.content.Context
 import android.os.Build
+import com.llme.app.BuildConfig
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -42,7 +43,7 @@ object DiagnosticLogger {
             val exportFile = File(dir, "LLME_Diagnostic_Report.txt")
             val header = buildString {
                 appendLine("=== LLME Diagnostic Log (Offline · Privacy Safe) ===")
-                appendLine("App Version : 0.1.0-alpha.15")
+                appendLine("App Version : ${BuildConfig.VERSION_NAME}")
                 appendLine("Core Engine : $engineVersion")
                 appendLine("Android     : ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
                 appendLine("Primary ABI : ${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")

@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.llme.app.BuildConfig
 import com.llme.app.R
 import com.llme.app.data.DiagnosticLogger
 import com.llme.app.data.LlmePreferences
@@ -67,7 +68,7 @@ fun SettingsScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Version: 0.1.0-alpha.15")
+                    Text("Version: ${BuildConfig.VERSION_NAME}")
                     Text("Engine: $engineVersion", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
                     Text(

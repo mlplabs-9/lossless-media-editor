@@ -330,7 +330,11 @@ impl LlmeCancelHandle {
 
 #[uniffi::export]
 pub fn llme_engine_version() -> String {
-    format!("{} (FFmpeg {})", env!("CARGO_PKG_VERSION"), llme_core::ffmpeg_version())
+    format!(
+        "{} (FFmpeg {})",
+        env!("CARGO_PKG_VERSION"),
+        llme_core::ffmpeg_version()
+    )
 }
 
 #[uniffi::export]

@@ -12,8 +12,8 @@ android {
         applicationId = "com.llme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.1.0-alpha.15"
+        versionCode = 16
+        versionName = "0.1.0-alpha.16"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -34,7 +34,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 dependencies {

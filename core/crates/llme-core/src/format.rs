@@ -32,7 +32,11 @@ pub fn normalize_container_format(
         };
     }
 
-    let primary = raw_short.split(',').next().unwrap_or(raw_short).to_uppercase();
+    let primary = raw_short
+        .split(',')
+        .next()
+        .unwrap_or(raw_short)
+        .to_uppercase();
     let long = if raw_long.is_empty() {
         primary.clone()
     } else {
@@ -83,7 +87,11 @@ pub fn format_bitrate(bps: i64) -> String {
     }
 }
 
-pub fn format_mediainfo_report(info: &MediaInfo, full_path: Option<&str>, hide_folder_path: bool) -> String {
+pub fn format_mediainfo_report(
+    info: &MediaInfo,
+    full_path: Option<&str>,
+    hide_folder_path: bool,
+) -> String {
     let mut lines = Vec::new();
     lines.push("General".to_string());
     if !hide_folder_path {
@@ -92,10 +100,19 @@ pub fn format_mediainfo_report(info: &MediaInfo, full_path: Option<&str>, hide_f
         }
     }
     lines.push(format!("File name     : {}", info.file_name));
-    lines.push(format!("Format        : {} ({})", info.format_name, info.format_long_name));
+    lines.push(format!(
+        "Format        : {} ({})",
+        info.format_name, info.format_long_name
+    ));
     lines.push(format!("File size     : {}", format_bytes(info.file_size)));
-    lines.push(format!("Duration      : {}", format_duration(info.duration_us)));
-    lines.push(format!("Overall rate  : {}", format_bitrate(info.overall_bitrate)));
+    lines.push(format!(
+        "Duration      : {}",
+        format_duration(info.duration_us)
+    ));
+    lines.push(format!(
+        "Overall rate  : {}",
+        format_bitrate(info.overall_bitrate)
+    ));
     if info.chapter_count > 0 {
         lines.push(format!("Chapters      : {}", info.chapter_count));
     }
@@ -113,7 +130,10 @@ pub fn format_mediainfo_report(info: &MediaInfo, full_path: Option<&str>, hide_f
                 if tr.fps > 0.0 {
                     lines.push(format!("Frame rate    : {:.3} fps", tr.fps));
                 }
-                lines.push(format!("Bit depth     : {}-bit ({})", tr.bit_depth, tr.hdr_type));
+                lines.push(format!(
+                    "Bit depth     : {}-bit ({})",
+                    tr.bit_depth, tr.hdr_type
+                ));
                 if tr.rotation != 0 {
                     lines.push(format!("Rotation      : {} deg", tr.rotation));
                 }
@@ -122,7 +142,10 @@ pub fn format_mediainfo_report(info: &MediaInfo, full_path: Option<&str>, hide_f
                 lines.push(String::new());
                 lines.push(format!("Audio #{}", tr.stream_index));
                 lines.push(format!("Codec         : {}", tr.codec_name.to_uppercase()));
-                lines.push(format!("Channels      : {} ({})", tr.channels, tr.channel_layout));
+                lines.push(format!(
+                    "Channels      : {} ({})",
+                    tr.channels, tr.channel_layout
+                ));
                 lines.push(format!("Sample rate   : {} Hz", tr.sample_rate));
                 lines.push(format!("Language      : {}", tr.language));
                 if !tr.title.is_empty() {
@@ -134,7 +157,14 @@ pub fn format_mediainfo_report(info: &MediaInfo, full_path: Option<&str>, hide_f
                 lines.push(format!("Subtitle #{}", tr.stream_index));
                 lines.push(format!("Codec         : {}", tr.codec_name.to_uppercase()));
                 lines.push(format!("Language      : {}", tr.language));
-                lines.push(format!("Type          : {}", if tr.is_bitmap_subtitle { "Bitmap" } else { "Text" }));
+                lines.push(format!(
+                    "Type          : {}",
+                    if tr.is_bitmap_subtitle {
+                        "Bitmap"
+                    } else {
+                        "Text"
+                    }
+                ));
                 if !tr.title.is_empty() {
                     lines.push(format!("Title         : {}", tr.title));
                 }

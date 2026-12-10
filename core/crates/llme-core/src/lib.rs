@@ -13,7 +13,9 @@ pub use model::{
     CancelToken, DuplicatePlan, MediaInfo, OutputFolder, OutputPlan, ProgressUpdate, RemuxStats,
     TrackInfo, TrackKind,
 };
-pub use naming::{plan_extract_output, plan_remux_output, resolve_duplicate_name, sanitize_filename};
+pub use naming::{
+    plan_extract_output, plan_remux_output, resolve_duplicate_name, sanitize_filename,
+};
 
 #[cfg(test)]
 mod tests {
@@ -21,7 +23,10 @@ mod tests {
 
     #[test]
     fn sanitize_preserves_unicode_and_strips_illegal_chars() {
-        assert_eq!(sanitize_filename("लद्दाख:ट्रिप/2026*4K"), "लद्दाख_ट्रिप_2026_4K");
+        assert_eq!(
+            sanitize_filename("लद्दाख:ट्रिप/2026*4K"),
+            "लद्दाख_ट्रिप_2026_4K"
+        );
         assert_eq!(sanitize_filename("   ...  "), "output");
     }
 
@@ -38,7 +43,10 @@ mod tests {
         let p2_on = resolve_duplicate_name(&existing_1, "Movie_llme", "mkv", true, true);
         assert_eq!(p2_on.target_filename, "Movie_llme (2).mkv");
         assert!(p2_on.show_rename_checkbox);
-        assert_eq!(p2_on.rename_existing_to.as_deref(), Some("Movie_llme (1).mkv"));
+        assert_eq!(
+            p2_on.rename_existing_to.as_deref(),
+            Some("Movie_llme (1).mkv")
+        );
 
         // 2nd save (user unchecked) -> existing untouched, new STILL starts at (2)
         let p2_off = resolve_duplicate_name(&existing_1, "Movie_llme", "mkv", false, true);
@@ -52,14 +60,20 @@ mod tests {
         assert_eq!(p2_denied.rename_existing_to, None);
 
         // 3rd save -> (3) directly, NO checkbox
-        let existing_2 = vec!["Movie_llme (1).mkv".to_string(), "Movie_llme (2).mkv".to_string()];
+        let existing_2 = vec![
+            "Movie_llme (1).mkv".to_string(),
+            "Movie_llme (2).mkv".to_string(),
+        ];
         let p3 = resolve_duplicate_name(&existing_2, "Movie_llme", "mkv", true, true);
         assert_eq!(p3.target_filename, "Movie_llme (3).mkv");
         assert!(!p3.show_rename_checkbox);
         assert_eq!(p3.rename_existing_to, None);
 
         // 3rd save when user opted out on 2nd -> plain + (2) exist -> (3), NO checkbox
-        let existing_2_optout = vec!["Movie_llme.mkv".to_string(), "Movie_llme (2).mkv".to_string()];
+        let existing_2_optout = vec![
+            "Movie_llme.mkv".to_string(),
+            "Movie_llme (2).mkv".to_string(),
+        ];
         let p3b = resolve_duplicate_name(&existing_2_optout, "Movie_llme", "mkv", true, true);
         assert_eq!(p3b.target_filename, "Movie_llme (3).mkv");
         assert!(p3b.show_rename_checkbox);
@@ -67,7 +81,10 @@ mod tests {
 
     #[test]
     fn negative_fd_and_empty_tracks_rejected_cleanly() {
-        assert!(matches!(inspect_fd(-1, "bad.mkv"), Err(LlmeError::InvalidArgument(_))));
+        assert!(matches!(
+            inspect_fd(-1, "bad.mkv"),
+            Err(LlmeError::InvalidArgument(_))
+        ));
         let req = RemuxRequest {
             input_fd: 0,
             input_hint: "a.mkv",
@@ -76,7 +93,10 @@ mod tests {
             output_hint: "b.mkv",
             keep_indices: &[],
         };
-        assert!(matches!(remux_fd(&req, None, |_| {}), Err(LlmeError::InvalidArgument(_))));
+        assert!(matches!(
+            remux_fd(&req, None, |_| {}),
+            Err(LlmeError::InvalidArgument(_))
+        ));
     }
 
     #[test]
@@ -91,7 +111,10 @@ mod tests {
             output_hint: "b.mkv",
             keep_indices: &[0],
         };
-        assert_eq!(remux_fd(&req, Some(&token), |_| {}), Err(LlmeError::Cancelled));
+        assert_eq!(
+            remux_fd(&req, Some(&token), |_| {}),
+            Err(LlmeError::Cancelled)
+        );
     }
 
     #[test]
@@ -198,7 +221,10 @@ mod tests {
         );
         assert_eq!(p_re1.target_filename, "movie_llme (3).mkv");
         assert!(p_re1.show_rename_checkbox);
-        assert_eq!(p_re1.rename_existing_to.as_deref(), Some("movie_llme (1).mkv"));
+        assert_eq!(
+            p_re1.rename_existing_to.as_deref(),
+            Some("movie_llme (1).mkv")
+        );
 
         // Case #8: Plain + (1) -> Option B: offer rename plain -> (2), new -> (3)
         let p_case8 = resolve_duplicate_name(
@@ -213,7 +239,10 @@ mod tests {
         );
         assert_eq!(p_case8.target_filename, "movie_llme (3).mkv");
         assert!(p_case8.show_rename_checkbox);
-        assert_eq!(p_case8.rename_existing_to.as_deref(), Some("movie_llme (2).mkv"));
+        assert_eq!(
+            p_case8.rename_existing_to.as_deref(),
+            Some("movie_llme (2).mkv")
+        );
 
         // Case #9: Plain + (1) + (2) -> Option B: offer rename plain -> (3), new -> (4)
         let p_has1 = resolve_duplicate_name(
@@ -229,7 +258,10 @@ mod tests {
         );
         assert_eq!(p_has1.target_filename, "movie_llme (4).mkv");
         assert!(p_has1.show_rename_checkbox);
-        assert_eq!(p_has1.rename_existing_to.as_deref(), Some("movie_llme (3).mkv"));
+        assert_eq!(
+            p_has1.rename_existing_to.as_deref(),
+            Some("movie_llme (3).mkv")
+        );
 
         // Case #9 unchecked -> plain stays, new -> (3)
         let p_has1_off = resolve_duplicate_name(
@@ -324,7 +356,8 @@ mod tests {
 
             for &can_rename in &[false, true] {
                 for &checked in &[false, true] {
-                    let plan = resolve_duplicate_name(&existing, "clip", "mkv", checked, can_rename);
+                    let plan =
+                        resolve_duplicate_name(&existing, "clip", "mkv", checked, can_rename);
                     let target_l = plan.target_filename.to_lowercase();
 
                     assert!(
@@ -344,7 +377,10 @@ mod tests {
                         assert_ne!(plan.target_filename, "clip.mkv");
                         assert_ne!(plan.target_filename, "clip (1).mkv");
                         if can_rename && checked {
-                            let ren = plan.rename_existing_to.as_ref().expect("expected rename target");
+                            let ren = plan
+                                .rename_existing_to
+                                .as_ref()
+                                .expect("expected rename target");
                             let ren_l = ren.to_lowercase();
                             assert!(!existing_lower.contains(&ren_l));
                             assert_ne!(ren_l, target_l);

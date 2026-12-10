@@ -60,6 +60,7 @@ data class SaveSheetState(
     val existingNamesInDest: List<String>,
     val duplicatePlan: FfiDuplicatePlan,
     val renameExistingChecked: Boolean,
+    val canRenameExisting: Boolean = true,
     val estimatedBytes: Long,
     val availableBytes: Long
 ) {
@@ -261,16 +262,15 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val dest = SaveDestination(mode = SaveLocationMode.AUTO, autoFolder = plan.autoFolder)
-            val (existing, avail) = withContext(Dispatchers.IO) {
-                StorageManager.listExistingFilenames(appContext, dest) to StorageManager.getAvailableBytes(dest)
+            val (verified, avail) = withContext(Dispatchers.IO) {
+                StorageManager.resolveVerifiedDuplicatePlan(
+                    context = appContext,
+                    destination = dest,
+                    baseName = plan.baseName,
+                    extension = plan.extension,
+                    renameExistingTo1 = true
+                ) to StorageManager.getAvailableBytes(dest)
             }
-            val dup = LlmeNative.resolveDuplicateName(
-                existingNames = existing,
-                baseName = plan.baseName,
-                extension = plan.extension,
-                renameExistingTo1 = true,
-                canRenameExisting = true
-            )
             _uiState.update {
                 it.copy(
                     saveSheet = SaveSheetState(
@@ -284,9 +284,10 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                         manualSubFolder = "",
                         externalTreeUri = null,
                         externalDisplayLabel = "",
-                        existingNamesInDest = existing,
-                        duplicatePlan = dup,
+                        existingNamesInDest = verified.existingNames,
+                        duplicatePlan = verified.duplicatePlan,
                         renameExistingChecked = true,
+                        canRenameExisting = verified.canRenameExisting,
                         estimatedBytes = estimatedBytes,
                         availableBytes = avail
                     )
@@ -301,30 +302,31 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSaveFileName(newBaseName: String) {
-        val current = _uiState.value.saveSheet ?: return
-        val dup = LlmeNative.resolveDuplicateName(
-            existingNames = current.existingNamesInDest,
-            baseName = newBaseName,
-            extension = current.extension,
-            renameExistingTo1 = current.renameExistingChecked,
-            canRenameExisting = true
-        )
-        _uiState.update {
-            it.copy(saveSheet = current.copy(editableBaseName = newBaseName, duplicatePlan = dup))
+        _uiState.update { state ->
+            val current = state.saveSheet ?: return@update state
+            val dup = LlmeNative.resolveDuplicateName(
+                existingNames = current.existingNamesInDest,
+                baseName = newBaseName,
+                extension = current.extension,
+                renameExistingTo1 = current.renameExistingChecked,
+                canRenameExisting = current.canRenameExisting
+            )
+            state.copy(saveSheet = current.copy(editableBaseName = newBaseName, duplicatePlan = dup))
         }
+        scheduleDestinationRefresh(debounceMs = 250L)
     }
 
     fun updateRenameExistingCheckbox(checked: Boolean) {
-        val current = _uiState.value.saveSheet ?: return
-        val dup = LlmeNative.resolveDuplicateName(
-            existingNames = current.existingNamesInDest,
-            baseName = current.editableBaseName,
-            extension = current.extension,
-            renameExistingTo1 = checked,
-            canRenameExisting = true
-        )
-        _uiState.update {
-            it.copy(saveSheet = current.copy(renameExistingChecked = checked, duplicatePlan = dup))
+        _uiState.update { state ->
+            val current = state.saveSheet ?: return@update state
+            val dup = LlmeNative.resolveDuplicateName(
+                existingNames = current.existingNamesInDest,
+                baseName = current.editableBaseName,
+                extension = current.extension,
+                renameExistingTo1 = checked,
+                canRenameExisting = current.canRenameExisting
+            )
+            state.copy(saveSheet = current.copy(renameExistingChecked = checked, duplicatePlan = dup))
         }
     }
 
@@ -366,23 +368,33 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             if (debounceMs > 0L) delay(debounceMs)
             val snapshot = _uiState.value.saveSheet ?: return@launch
             val targetDest = snapshot.destination
-            val (existing, avail) = withContext(Dispatchers.IO) {
-                StorageManager.listExistingFilenames(appContext, targetDest) to StorageManager.getAvailableBytes(targetDest)
+            val targetBase = snapshot.editableBaseName
+            val (verified, avail) = withContext(Dispatchers.IO) {
+                StorageManager.resolveVerifiedDuplicatePlan(
+                    context = appContext,
+                    destination = targetDest,
+                    baseName = targetBase,
+                    extension = snapshot.extension,
+                    renameExistingTo1 = snapshot.renameExistingChecked
+                ) to StorageManager.getAvailableBytes(targetDest)
             }
             _uiState.update { state ->
                 val latest = state.saveSheet ?: return@update state
-                if (latest.destination != targetDest) return@update state
+                if (latest.destination != targetDest || latest.editableBaseName != targetBase) {
+                    return@update state
+                }
                 val dup = LlmeNative.resolveDuplicateName(
-                    existingNames = existing,
+                    existingNames = verified.existingNames,
                     baseName = latest.editableBaseName,
                     extension = latest.extension,
                     renameExistingTo1 = latest.renameExistingChecked,
-                    canRenameExisting = true
+                    canRenameExisting = verified.canRenameExisting
                 )
                 state.copy(
                     saveSheet = latest.copy(
-                        existingNamesInDest = existing,
+                        existingNamesInDest = verified.existingNames,
                         duplicatePlan = dup,
+                        canRenameExisting = verified.canRenameExisting,
                         availableBytes = avail
                     )
                 )
@@ -401,7 +413,7 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             baseName = cleanBase,
             extension = sheet.extension,
             renameExistingTo1 = sheet.renameExistingChecked,
-            canRenameExisting = true
+            canRenameExisting = sheet.canRenameExisting
         )
         val plainExistingName = if (sheet.extension.isEmpty()) cleanBase else "$cleanBase.${sheet.extension}"
 

@@ -184,8 +184,22 @@ mod tests {
         assert_eq!(p1.target_filename, "movie_llme (2).mkv");
         assert!(!p1.show_rename_checkbox);
 
-        // Hidden plain (Scoped Storage) + visible (3) + (4) -> still picks (2)
+        // Plain deleted + (2), (3), (4) exist -> fills missing (1)
         let p2 = resolve_duplicate_name(
+            &[
+                "movie_llme (2).mkv".to_string(),
+                "movie_llme (3).mkv".to_string(),
+                "movie_llme (4).mkv".to_string(),
+            ],
+            "movie_llme",
+            "mkv",
+            true,
+            true,
+        );
+        assert_eq!(p2.target_filename, "movie_llme (1).mkv");
+
+        // Plain deleted + only (3), (4) exist -> fills missing (1)
+        let p2b = resolve_duplicate_name(
             &[
                 "movie_llme (3).mkv".to_string(),
                 "movie_llme (4).mkv".to_string(),
@@ -195,7 +209,7 @@ mod tests {
             true,
             true,
         );
-        assert_eq!(p2.target_filename, "movie_llme (2).mkv");
+        assert_eq!(p2b.target_filename, "movie_llme (1).mkv");
 
         // Once (2), (3), (4) exist -> picks (5)
         let p3 = resolve_duplicate_name(

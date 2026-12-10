@@ -285,7 +285,7 @@ pub fn resolve_duplicate_name(
         };
     }
 
-    let mut next = 2u32;
+    let mut next = if has_plain { 2u32 } else { 1u32 };
     while used_nums.contains(&next) {
         next += 1;
     }

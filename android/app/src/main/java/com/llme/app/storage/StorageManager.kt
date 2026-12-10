@@ -15,6 +15,7 @@ import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import com.llme.app.LlmeNative
 import com.llme.app.data.DiagnosticLogger
+import com.llme.bridge.FfiDuplicatePlan
 import com.llme.bridge.FfiOutputFolder
 import java.io.File
 
@@ -73,6 +74,12 @@ data class PreparedOutput(
 data class FinalizedOutput(
     val displayName: String,
     val displayPath: String
+)
+
+data class VerifiedDuplicateResult(
+    val existingNames: List<String>,
+    val duplicatePlan: FfiDuplicatePlan,
+    val canRenameExisting: Boolean
 )
 
 object StorageManager {
@@ -206,6 +213,123 @@ object StorageManager {
         }
     }
 
+    private fun matchesCandidate(assigned: String, candidate: String): Boolean {
+        return assigned.equals(candidate, ignoreCase = true) ||
+            assigned.startsWith("$candidate.", ignoreCase = true)
+    }
+
+    private fun hasOwnedMediaStoreEntry(
+        context: Context,
+        destination: SaveDestination,
+        displayName: String
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val rel = "${Environment.DIRECTORY_DOWNLOADS}/${destination.relativeSubPath()}/"
+        val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?"
+        return runCatching {
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.MediaColumns._ID),
+                sel,
+                arrayOf(rel, displayName),
+                null
+            )?.use { it.moveToFirst() } ?: false
+        }.getOrDefault(false)
+    }
+
+    private fun isSlotFreeOnDisk(
+        context: Context,
+        destination: SaveDestination,
+        candidate: String,
+        mimeType: String
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
+        val relDir = "${Environment.DIRECTORY_DOWNLOADS}/${destination.relativeSubPath()}"
+        val cv = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, candidate)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "$relDir/")
+            put(MediaStore.MediaColumns.IS_PENDING, 0)
+        }
+        val probeUri = runCatching {
+            context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+        }.getOrNull() ?: return false
+        return try {
+            val assigned = queryDisplayName(context, probeUri)
+            matchesCandidate(assigned, candidate)
+        } finally {
+            runCatching { context.contentResolver.delete(probeUri, null, null) }
+        }
+    }
+
+    fun resolveVerifiedDuplicatePlan(
+        context: Context,
+        destination: SaveDestination,
+        baseName: String,
+        extension: String,
+        renameExistingTo1: Boolean
+    ): VerifiedDuplicateResult {
+        val visible = listExistingFilenames(context, destination)
+        val cleanBase = LlmeNative.sanitizeFilename(baseName).ifBlank { "output" }
+        val cleanExt = extension.trimStart('.').lowercase()
+
+        if (destination.mode == SaveLocationMode.EXTERNAL_SAF || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val plan = LlmeNative.resolveDuplicateName(visible, cleanBase, cleanExt, renameExistingTo1, true)
+            return VerifiedDuplicateResult(visible, plan, true)
+        }
+
+        // Avoid creating empty Manual subfolders while user is still typing a brand-new folder name
+        if (destination.mode == SaveLocationMode.MANUAL && destination.manualSubFolder.isNotBlank() && visible.isEmpty()) {
+            val directDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                destination.relativeSubPath()
+            )
+            if (!directDir.exists()) {
+                val plan = LlmeNative.resolveDuplicateName(emptyList(), cleanBase, cleanExt, renameExistingTo1, true)
+                return VerifiedDuplicateResult(emptyList(), plan, true)
+            }
+        }
+
+        val mime = mimeForExtension(cleanExt)
+        val known = visible.toMutableList()
+        fun addKnown(name: String) {
+            if (known.none { it.equals(name, ignoreCase = true) }) known.add(name)
+        }
+        fun fmtName(num: Int?): String = when {
+            num == null && cleanExt.isEmpty() -> cleanBase
+            num == null -> "$cleanBase.$cleanExt"
+            cleanExt.isEmpty() -> "$cleanBase ($num)"
+            else -> "$cleanBase ($num).$cleanExt"
+        }
+
+        val plainName = fmtName(null)
+        val plainOwned = hasOwnedMediaStoreEntry(context, destination, plainName)
+        if (plainOwned) {
+            addKnown(plainName)
+        } else if (!isSlotFreeOnDisk(context, destination, plainName, mime)) {
+            // Hidden non-owned plain file exists on disk -> never suggest (1) and hide rename checkbox
+            addKnown(plainName)
+        }
+
+        // If no owned files are visible and plain is free, check hidden (1)/(2) so deleted-plain case fills (1)
+        if (known.isEmpty()) {
+            val one = fmtName(1)
+            val two = fmtName(2)
+            if (!isSlotFreeOnDisk(context, destination, one, mime)) addKnown(one)
+            if (!isSlotFreeOnDisk(context, destination, two, mime)) addKnown(two)
+        }
+
+        var plan = LlmeNative.resolveDuplicateName(known, cleanBase, cleanExt, renameExistingTo1, plainOwned)
+        for (attempt in 0 until 64) {
+            if (isSlotFreeOnDisk(context, destination, plan.targetFilename, mime)) {
+                return VerifiedDuplicateResult(known, plan, plainOwned)
+            }
+            addKnown(plan.targetFilename)
+            plan = LlmeNative.resolveDuplicateName(known, cleanBase, cleanExt, renameExistingTo1, plainOwned)
+        }
+        return VerifiedDuplicateResult(known, plan, plainOwned)
+    }
+
     fun tryRenameExistingToOne(
         context: Context,
         destination: SaveDestination,
@@ -290,40 +414,18 @@ object StorageManager {
                     }
                     val cleanExt = extension.trimStart('.').lowercase()
 
-                    fun matchesCandidate(assigned: String, candidate: String): Boolean {
-                        return assigned.equals(candidate, ignoreCase = true) ||
-                            assigned.startsWith("$candidate.", ignoreCase = true)
-                    }
-
-                    // Probe with IS_PENDING=0 so MediaProvider checks real disk + non-owned files immediately
-                    fun isSlotFreeOnDisk(candidate: String): Boolean {
-                        val cv = ContentValues().apply {
-                            put(MediaStore.MediaColumns.DISPLAY_NAME, candidate)
-                            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                            put(MediaStore.MediaColumns.RELATIVE_PATH, "$relDir/")
-                            put(MediaStore.MediaColumns.IS_PENDING, 0)
-                        }
-                        val probeUri = runCatching {
-                            context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
-                        }.getOrNull() ?: return false
-                        return try {
-                            val assigned = queryDisplayName(context, probeUri)
-                            matchesCandidate(assigned, candidate)
-                        } finally {
-                            runCatching { context.contentResolver.delete(probeUri, null, null) }
-                        }
-                    }
-
                     var resolvedName = targetFilename
-                    if (!isSlotFreeOnDisk(targetFilename)) {
-                        for (n in 2..999) {
+                    if (!isSlotFreeOnDisk(context, destination, targetFilename, mimeType)) {
+                        val plainName = if (cleanExt.isEmpty()) cleanBase else "$cleanBase.$cleanExt"
+                        val startNum = if (isSlotFreeOnDisk(context, destination, plainName, mimeType)) 1 else 2
+                        for (n in startNum..999) {
                             val candidate = if (cleanExt.isEmpty()) {
                                 "$cleanBase ($n)"
                             } else {
                                 "$cleanBase ($n).$cleanExt"
                             }
                             if (candidate.equals(targetFilename, ignoreCase = true)) continue
-                            if (isSlotFreeOnDisk(candidate)) {
+                            if (isSlotFreeOnDisk(context, destination, candidate, mimeType)) {
                                 resolvedName = candidate
                                 DiagnosticLogger.log(
                                     context,

@@ -55,12 +55,14 @@ data class SaveSheetState(
     val muxerFormat: String,
     val locationMode: SaveLocationMode,
     val manualSubFolder: String,
+    val existingManualSubfolders: List<String> = emptyList(),
     val externalTreeUri: Uri?,
     val externalDisplayLabel: String,
     val existingNamesInDest: List<String>,
     val duplicatePlan: FfiDuplicatePlan,
     val renameExistingChecked: Boolean,
     val canRenameExisting: Boolean = true,
+    val isCheckingDestination: Boolean = false,
     val estimatedBytes: Long,
     val availableBytes: Long
 ) {
@@ -77,7 +79,8 @@ data class SaveSheetState(
         get() = availableBytes <= 0L || availableBytes > estimatedBytes + (4L * 1024L * 1024L)
 
     val canSave: Boolean
-        get() = editableBaseName.isNotBlank() &&
+        get() = !isCheckingDestination &&
+            editableBaseName.isNotBlank() &&
             hasEnoughSpace &&
             (locationMode != SaveLocationMode.EXTERNAL_SAF || externalTreeUri != null)
 }
@@ -262,14 +265,18 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val dest = SaveDestination(mode = SaveLocationMode.AUTO, autoFolder = plan.autoFolder)
-            val (verified, avail) = withContext(Dispatchers.IO) {
-                StorageManager.resolveVerifiedDuplicatePlan(
-                    context = appContext,
-                    destination = dest,
-                    baseName = plan.baseName,
-                    extension = plan.extension,
-                    renameExistingTo1 = true
-                ) to StorageManager.getAvailableBytes(dest)
+            val (verified, avail, manualSubs) = withContext(Dispatchers.IO) {
+                Triple(
+                    StorageManager.resolveVerifiedDuplicatePlan(
+                        context = appContext,
+                        destination = dest,
+                        baseName = plan.baseName,
+                        extension = plan.extension,
+                        renameExistingTo1 = true
+                    ),
+                    StorageManager.getAvailableBytes(dest),
+                    StorageManager.listManualSubfolders(appContext)
+                )
             }
             _uiState.update {
                 it.copy(
@@ -282,12 +289,14 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                         muxerFormat = plan.muxerFormat,
                         locationMode = SaveLocationMode.AUTO,
                         manualSubFolder = "",
+                        existingManualSubfolders = manualSubs,
                         externalTreeUri = null,
                         externalDisplayLabel = "",
                         existingNamesInDest = verified.existingNames,
                         duplicatePlan = verified.duplicatePlan,
                         renameExistingChecked = true,
                         canRenameExisting = verified.canRenameExisting,
+                        isCheckingDestination = false,
                         estimatedBytes = estimatedBytes,
                         availableBytes = avail
                     )
@@ -311,9 +320,15 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                 renameExistingTo1 = current.renameExistingChecked,
                 canRenameExisting = current.canRenameExisting
             )
-            state.copy(saveSheet = current.copy(editableBaseName = newBaseName, duplicatePlan = dup))
+            state.copy(
+                saveSheet = current.copy(
+                    editableBaseName = newBaseName,
+                    duplicatePlan = dup,
+                    isCheckingDestination = true
+                )
+            )
         }
-        scheduleDestinationRefresh(debounceMs = 250L)
+        scheduleDestinationRefresh(debounceMs = 220L)
     }
 
     fun updateRenameExistingCheckbox(checked: Boolean) {
@@ -333,17 +348,41 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSaveLocationMode(mode: SaveLocationMode) {
         _uiState.update { state ->
             val current = state.saveSheet ?: return@update state
-            state.copy(saveSheet = current.copy(locationMode = mode))
+            state.copy(
+                saveSheet = current.copy(
+                    locationMode = mode,
+                    isCheckingDestination = true
+                )
+            )
         }
-        scheduleDestinationRefresh(debounceMs = 0L)
+        scheduleDestinationRefresh(debounceMs = 0L, refreshManualFolders = (mode == SaveLocationMode.MANUAL))
     }
 
     fun updateManualSubFolder(sub: String) {
         _uiState.update { state ->
             val current = state.saveSheet ?: return@update state
-            state.copy(saveSheet = current.copy(manualSubFolder = sub))
+            state.copy(
+                saveSheet = current.copy(
+                    manualSubFolder = sub,
+                    isCheckingDestination = true
+                )
+            )
         }
-        scheduleDestinationRefresh(debounceMs = 180L)
+        scheduleDestinationRefresh(debounceMs = 220L)
+    }
+
+    fun selectExistingManualSubfolder(sub: String) {
+        _uiState.update { state ->
+            val current = state.saveSheet ?: return@update state
+            state.copy(
+                saveSheet = current.copy(
+                    locationMode = SaveLocationMode.MANUAL,
+                    manualSubFolder = sub,
+                    isCheckingDestination = true
+                )
+            )
+        }
+        scheduleDestinationRefresh(debounceMs = 0L)
     }
 
     fun setExternalFolderUri(treeUri: Uri) {
@@ -355,28 +394,33 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                 saveSheet = current.copy(
                     locationMode = SaveLocationMode.EXTERNAL_SAF,
                     externalTreeUri = treeUri,
-                    externalDisplayLabel = label
+                    externalDisplayLabel = label,
+                    isCheckingDestination = true
                 )
             )
         }
         scheduleDestinationRefresh(debounceMs = 0L)
     }
 
-    private fun scheduleDestinationRefresh(debounceMs: Long) {
+    private fun scheduleDestinationRefresh(debounceMs: Long, refreshManualFolders: Boolean = false) {
         refreshDestJob?.cancel()
         refreshDestJob = viewModelScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
             val snapshot = _uiState.value.saveSheet ?: return@launch
             val targetDest = snapshot.destination
             val targetBase = snapshot.editableBaseName
-            val (verified, avail) = withContext(Dispatchers.IO) {
-                StorageManager.resolveVerifiedDuplicatePlan(
-                    context = appContext,
-                    destination = targetDest,
-                    baseName = targetBase,
-                    extension = snapshot.extension,
-                    renameExistingTo1 = snapshot.renameExistingChecked
-                ) to StorageManager.getAvailableBytes(targetDest)
+            val (verified, avail, manualSubs) = withContext(Dispatchers.IO) {
+                Triple(
+                    StorageManager.resolveVerifiedDuplicatePlan(
+                        context = appContext,
+                        destination = targetDest,
+                        baseName = targetBase,
+                        extension = snapshot.extension,
+                        renameExistingTo1 = snapshot.renameExistingChecked
+                    ),
+                    StorageManager.getAvailableBytes(targetDest),
+                    if (refreshManualFolders) StorageManager.listManualSubfolders(appContext) else null
+                )
             }
             _uiState.update { state ->
                 val latest = state.saveSheet ?: return@update state
@@ -392,9 +436,11 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 state.copy(
                     saveSheet = latest.copy(
+                        existingManualSubfolders = manualSubs ?: latest.existingManualSubfolders,
                         existingNamesInDest = verified.existingNames,
                         duplicatePlan = dup,
                         canRenameExisting = verified.canRenameExisting,
+                        isCheckingDestination = false,
                         availableBytes = avail
                     )
                 )

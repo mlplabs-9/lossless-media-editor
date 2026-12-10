@@ -164,6 +164,66 @@ object StorageManager {
         }.getOrDefault(0L)
     }
 
+    fun listManualSubfolders(context: Context): List<String> {
+        val found = linkedMapOf<String, String>()
+        fun record(rawRel: String) {
+            val cleaned = rawRel.trim().trim('/', '\\')
+            if (cleaned.isEmpty()) return
+            val key = cleaned.lowercase()
+            if (!found.containsKey(key)) found[key] = cleaned
+        }
+
+        // 1. Walk real directories under Download/#/LLME/Media/Manual (depth 1..3)
+        val manualRoot = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "#/LLME/Media/Manual"
+        )
+        fun walkDirs(dir: File, prefix: String, depth: Int) {
+            if (depth > 3 || !dir.isDirectory) return
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: return
+            for (child in children) {
+                if (child.isDirectory && !child.name.startsWith(".")) {
+                    val rel = if (prefix.isEmpty()) child.name else "$prefix/${child.name}"
+                    record(rel)
+                    walkDirs(child, rel, depth + 1)
+                }
+            }
+        }
+        walkDirs(manualRoot, "", 1)
+
+        // 2. Merge subfolders known to MediaStore Downloads under Manual/
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val basePrefix = "${Environment.DIRECTORY_DOWNLOADS}/#/LLME/Media/Manual/"
+            val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? COLLATE NOCASE"
+            runCatching {
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
+                    sel,
+                    arrayOf("$basePrefix%"),
+                    null
+                )?.use { c ->
+                    val col = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    while (c.moveToNext()) {
+                        val rp = if (col >= 0) c.getString(col) else null
+                        if (rp != null && rp.length > basePrefix.length) {
+                            val sub = rp.substring(basePrefix.length).trim('/')
+                            if (sub.isNotEmpty()) {
+                                var acc = ""
+                                for (part in sub.split('/').filter { it.isNotBlank() }) {
+                                    acc = if (acc.isEmpty()) part else "$acc/$part"
+                                    record(acc)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return found.values.sortedWith(String.CASE_INSENSITIVE_ORDER)
+    }
+
     fun listExistingFilenames(context: Context, destination: SaveDestination): List<String> {
         return when (destination.mode) {
             SaveLocationMode.EXTERNAL_SAF -> {
@@ -176,7 +236,7 @@ object StorageManager {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val names = mutableListOf<String>()
                     val projection = arrayOf(MediaStore.MediaColumns.DISPLAY_NAME)
-                    val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
+                    val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? COLLATE NOCASE"
                     runCatching {
                         context.contentResolver.query(
                             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
@@ -225,7 +285,7 @@ object StorageManager {
     ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
         val rel = "${Environment.DIRECTORY_DOWNLOADS}/${destination.relativeSubPath()}/"
-        val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?"
+        val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? COLLATE NOCASE AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ? COLLATE NOCASE"
         return runCatching {
             context.contentResolver.query(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,
@@ -278,13 +338,16 @@ object StorageManager {
             return VerifiedDuplicateResult(visible, plan, true)
         }
 
-        // Avoid creating empty Manual subfolders while user is still typing a brand-new folder name
+        // Avoid creating empty junk folders while typing a brand-new Manual subfolder name
         if (destination.mode == SaveLocationMode.MANUAL && destination.manualSubFolder.isNotBlank() && visible.isEmpty()) {
+            val subPath = destination.relativeSubPath()
             val directDir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                destination.relativeSubPath()
+                subPath
             )
-            if (!directDir.exists()) {
+            val cleanRel = subPath.removePrefix("#/LLME/Media/Manual/").trim('/')
+            val existsInKnown = listManualSubfolders(context).any { it.equals(cleanRel, ignoreCase = true) }
+            if (!directDir.isDirectory && !existsInKnown) {
                 val plan = LlmeNative.resolveDuplicateName(emptyList(), cleanBase, cleanExt, renameExistingTo1, true)
                 return VerifiedDuplicateResult(emptyList(), plan, true)
             }
@@ -304,6 +367,7 @@ object StorageManager {
         fun addKnown(name: String) {
             if (known.none { it.equals(name, ignoreCase = true) }) known.add(name)
         }
+
         fun fmtName(num: Int?): String = when {
             num == null && cleanExt.isEmpty() -> cleanBase
             num == null -> "$cleanBase.$cleanExt"
@@ -311,22 +375,28 @@ object StorageManager {
             else -> "$cleanBase ($num).$cleanExt"
         }
 
+        val prefixLower = "${cleanBase.lowercase()} ("
+        val suffixLower = if (cleanExt.isEmpty()) ")" else ").$cleanExt"
+        fun isNumberedMatch(name: String): Boolean {
+            val lower = name.trim().lowercase()
+            if (!lower.startsWith(prefixLower) || !lower.endsWith(suffixLower)) return false
+            val midStart = prefixLower.length
+            val midEnd = lower.length - suffixLower.length
+            if (midStart >= midEnd) return false
+            return lower.substring(midStart, midEnd).toIntOrNull()?.let { it >= 1 } == true
+        }
+
         val plainName = fmtName(null)
         val plainOwned = hasOwnedMediaStoreEntry(context, destination, plainName)
         if (plainOwned) {
             addKnown(plainName)
-            val one = fmtName(1)
-            if (known.none { it.equals(one, ignoreCase = true) } && !isFreeCached(one)) {
-                addKnown(one)
-            }
         } else if (!isFreeCached(plainName)) {
             // Hidden non-owned plain file exists on disk -> skip (1) and hide rename checkbox
             addKnown(plainName)
         }
 
-        // If no owned files are visible and plain is free, probe hidden numbered files (1..30)
-        // and stop on the first match so deleted-plain + (3)/(4)/(5) fills (1)
-        if (known.isEmpty()) {
+        // Probe hidden numbered files (1..30) for THIS specific filename whenever no numbered match is visible yet
+        if (known.none { isNumberedMatch(it) }) {
             for (n in 1..30) {
                 val numbered = fmtName(n)
                 if (!isFreeCached(numbered)) {
@@ -364,7 +434,7 @@ object StorageManager {
                 SaveLocationMode.AUTO, SaveLocationMode.MANUAL -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         val rel = "${Environment.DIRECTORY_DOWNLOADS}/${destination.relativeSubPath()}/"
-                        val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?"
+                        val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? COLLATE NOCASE AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ? COLLATE NOCASE"
                         var foundId: Long? = null
                         context.contentResolver.query(
                             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
@@ -510,9 +580,18 @@ object StorageManager {
             val matched = actualName.equals(output.displayName, ignoreCase = true) ||
                 actualName.startsWith("${output.displayName}.", ignoreCase = true)
 
-            // Safety net: if MediaProvider still auto-renamed to (1) on IS_PENDING=0, rename our owned URI to (2)+
+            // Safety net: if MediaProvider still auto-renamed on IS_PENDING=0, rename our owned URI to lowest free slot
             if (!matched && output.baseName.isNotBlank()) {
-                for (n in 2..999) {
+                val plainName = if (output.extension.isEmpty()) output.baseName else "${output.baseName}.${output.extension}"
+                val probeDest = SaveDestination(
+                    mode = SaveLocationMode.MANUAL,
+                    autoFolder = FfiOutputFolder.MANUAL,
+                    manualSubFolder = output.relativeSubPath.removePrefix("#/LLME/Media/Manual").trim('/')
+                )
+                val startNum = if (output.relativeSubPath.startsWith("#/LLME/Media/Manual") &&
+                    isSlotFreeOnDisk(context, probeDest, plainName, mimeForExtension(output.extension))
+                ) 1 else 2
+                for (n in startNum..999) {
                     val candidate = if (output.extension.isEmpty()) {
                         "${output.baseName} ($n)"
                     } else {

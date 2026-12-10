@@ -6,12 +6,15 @@ import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.*
@@ -40,6 +43,7 @@ fun SaveAndProgressOverlay(
     onToggleRenameExisting: (Boolean) -> Unit,
     onSelectLocationMode: (SaveLocationMode) -> Unit,
     onUpdateManualSubFolder: (String) -> Unit,
+    onSelectManualSubFolder: (String) -> Unit,
     onPickExternalTree: (Uri) -> Unit,
     onConfirmSave: () -> Unit,
     onInspectOutput: (Uri) -> Unit,
@@ -64,6 +68,8 @@ fun SaveAndProgressOverlay(
                     onToggleRenameExisting = onToggleRenameExisting,
                     onSelectLocationMode = onSelectLocationMode,
                     onUpdateManualSubFolder = onUpdateManualSubFolder,
+                onSelectManualSubFolder = onSelectManualSubFolder,
+                    onSelectManualSubFolder = onSelectManualSubFolder,
                     onPickExternalTree = onPickExternalTree,
                     onConfirmSave = onConfirmSave,
                     onInspectOutput = onInspectOutput,
@@ -86,6 +92,7 @@ fun SaveAndProgressOverlay(
                 onToggleRenameExisting = onToggleRenameExisting,
                 onSelectLocationMode = onSelectLocationMode,
                 onUpdateManualSubFolder = onUpdateManualSubFolder,
+                onSelectManualSubFolder = onSelectManualSubFolder,
                 onPickExternalTree = onPickExternalTree,
                 onConfirmSave = onConfirmSave,
                 onInspectOutput = onInspectOutput,
@@ -103,6 +110,7 @@ private fun SaveAndProgressBody(
     onToggleRenameExisting: (Boolean) -> Unit,
     onSelectLocationMode: (SaveLocationMode) -> Unit,
     onUpdateManualSubFolder: (String) -> Unit,
+    onSelectManualSubFolder: (String) -> Unit,
     onPickExternalTree: (Uri) -> Unit,
     onConfirmSave: () -> Unit,
     onInspectOutput: (Uri) -> Unit,
@@ -182,6 +190,41 @@ private fun SaveAndProgressBody(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (sheetState.existingManualSubfolders.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.existing_subfolders_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            item {
+                                FilterChip(
+                                    selected = sheetState.manualSubFolder.isBlank(),
+                                    onClick = { onSelectManualSubFolder("") },
+                                    label = { Text(stringResource(R.string.manual_root_chip)) }
+                                )
+                            }
+                            items(sheetState.existingManualSubfolders) { sub ->
+                                val isSel = sheetState.manualSubFolder.trim().trim('/', '\\')
+                                    .equals(sub, ignoreCase = true)
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = { onSelectManualSubFolder(sub) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.Folder,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = { Text(sub) }
+                                )
+                            }
+                        }
+                    }
                 } else if (sheetState.locationMode == SaveLocationMode.EXTERNAL_SAF) {
                     OutlinedButton(
                         onClick = { folderPicker.launch(null) },
@@ -207,7 +250,11 @@ private fun SaveAndProgressBody(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "${sheetState.destination.humanDisplayPath()}/${sheetState.duplicatePlan.targetFilename}",
+                            text = if (sheetState.isCheckingDestination) {
+                                "${sheetState.destination.humanDisplayPath()}/… (${stringResource(R.string.checking_folder_hint)})"
+                            } else {
+                                "${sheetState.destination.humanDisplayPath()}/${sheetState.duplicatePlan.targetFilename}"
+                            },
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.bodySmall
                         )

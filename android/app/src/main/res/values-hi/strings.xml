@@ -68,5 +68,9 @@
     <string name="about_sub">वर्ज़न, कोर इंजन स्थिति और LGPL FFmpeg सूचना</string>
     <string name="notif_saved_title">LLME · एक्सपोर्ट पूरा हुआ</string>
     <string name="notif_failed_title">LLME · एक्सपोर्ट विफल रहा</string>
+    <string name="existing_subfolders_label">Manual में मौजूद सब-फ़ोल्डर</string>
+    <string name="manual_root_chip">Manual (मुख्य)</string>
+    <string name="checking_folder_hint">फ़ोल्डर जांच रहे हैं…</string>
 </resources>
+
 

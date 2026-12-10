@@ -228,6 +228,7 @@ fun LlmeApp(viewModel: LlmeViewModel) {
                     onToggleRenameExisting = viewModel::updateRenameExistingCheckbox,
                     onSelectLocationMode = viewModel::updateSaveLocationMode,
                     onUpdateManualSubFolder = viewModel::updateManualSubFolder,
+                    onSelectManualSubFolder = viewModel::selectExistingManualSubfolder,
                     onPickExternalTree = viewModel::setExternalFolderUri,
                     onConfirmSave = viewModel::confirmAndStartSave,
                     onInspectOutput = { outUri ->

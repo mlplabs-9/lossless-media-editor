@@ -68,5 +68,9 @@
     <string name="about_sub">Version, core engine status &amp; LGPL FFmpeg notices</string>
     <string name="notif_saved_title">LLME · Export Complete</string>
     <string name="notif_failed_title">LLME · Export Failed</string>
+    <string name="existing_subfolders_label">Existing subfolders in Manual</string>
+    <string name="manual_root_chip">Manual (Root)</string>
+    <string name="checking_folder_hint">Checking folder…</string>
 </resources>
+
 

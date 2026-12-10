@@ -64,7 +64,15 @@ data class PreparedOutput(
     val displayName: String,
     val displayPath: String,
     val isMediaStorePending: Boolean,
-    val legacyFile: File? = null
+    val legacyFile: File? = null,
+    val baseName: String = "",
+    val extension: String = "",
+    val relativeSubPath: String = ""
+)
+
+data class FinalizedOutput(
+    val displayName: String,
+    val displayPath: String
 )
 
 object StorageManager {
@@ -274,37 +282,40 @@ object StorageManager {
                 )
             }
             SaveLocationMode.AUTO, SaveLocationMode.MANUAL -> {
-                val relDir = "${Environment.DIRECTORY_DOWNLOADS}/${destination.relativeSubPath()}"
+                val subPath = destination.relativeSubPath()
+                val relDir = "${Environment.DIRECTORY_DOWNLOADS}/$subPath"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val cleanBase = baseName.ifBlank {
                         targetFilename.substringBeforeLast('.', targetFilename)
                     }
                     val cleanExt = extension.trimStart('.').lowercase()
 
-                    fun tryInsertWithoutCollision(candidate: String): Pair<Uri, String>? {
+                    fun matchesCandidate(assigned: String, candidate: String): Boolean {
+                        return assigned.equals(candidate, ignoreCase = true) ||
+                            assigned.startsWith("$candidate.", ignoreCase = true)
+                    }
+
+                    // Probe with IS_PENDING=0 so MediaProvider checks real disk + non-owned files immediately
+                    fun isSlotFreeOnDisk(candidate: String): Boolean {
                         val cv = ContentValues().apply {
                             put(MediaStore.MediaColumns.DISPLAY_NAME, candidate)
                             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
                             put(MediaStore.MediaColumns.RELATIVE_PATH, "$relDir/")
-                            put(MediaStore.MediaColumns.IS_PENDING, 1)
+                            put(MediaStore.MediaColumns.IS_PENDING, 0)
                         }
-                        val inserted = context.contentResolver.insert(
-                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                            cv
-                        ) ?: error("Could not allocate MediaStore output file")
-
-                        val assigned = queryDisplayName(context, inserted)
-                        val isExactOrAppendedExt = assigned.equals(candidate, ignoreCase = true) ||
-                            assigned.startsWith("$candidate.", ignoreCase = true)
-                        if (isExactOrAppendedExt) {
-                            return inserted to assigned
+                        val probeUri = runCatching {
+                            context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                        }.getOrNull() ?: return false
+                        return try {
+                            val assigned = queryDisplayName(context, probeUri)
+                            matchesCandidate(assigned, candidate)
+                        } finally {
+                            runCatching { context.contentResolver.delete(probeUri, null, null) }
                         }
-                        runCatching { context.contentResolver.delete(inserted, null, null) }
-                        return null
                     }
 
-                    var allocated = tryInsertWithoutCollision(targetFilename)
-                    if (allocated == null) {
+                    var resolvedName = targetFilename
+                    if (!isSlotFreeOnDisk(targetFilename)) {
                         for (n in 2..999) {
                             val candidate = if (cleanExt.isEmpty()) {
                                 "$cleanBase ($n)"
@@ -312,20 +323,26 @@ object StorageManager {
                                 "$cleanBase ($n).$cleanExt"
                             }
                             if (candidate.equals(targetFilename, ignoreCase = true)) continue
-                            val hit = tryInsertWithoutCollision(candidate)
-                            if (hit != null) {
-                                allocated = hit
+                            if (isSlotFreeOnDisk(candidate)) {
+                                resolvedName = candidate
                                 DiagnosticLogger.log(
                                     context,
                                     TAG,
-                                    "Scoped Storage hidden collision on $targetFilename -> allocated ${hit.second}"
+                                    "Hidden collision on $targetFilename -> pre-selected $resolvedName"
                                 )
                                 break
                             }
                         }
                     }
 
-                    val (uri, finalName) = allocated ?: error("Could not allocate unique output filename")
+                    val cv = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, resolvedName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, "$relDir/")
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                        ?: error("Could not allocate MediaStore output file")
                     val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
                         ?: run {
                             context.contentResolver.delete(uri, null, null)
@@ -334,9 +351,12 @@ object StorageManager {
                     PreparedOutput(
                         uri = uri,
                         pfd = pfd,
-                        displayName = finalName,
-                        displayPath = "Download/${destination.relativeSubPath()}/$finalName",
-                        isMediaStorePending = true
+                        displayName = resolvedName,
+                        displayPath = "Download/$subPath/$resolvedName",
+                        isMediaStorePending = true,
+                        baseName = cleanBase,
+                        extension = cleanExt,
+                        relativeSubPath = subPath
                     )
                 } else {
                     val dir = File(
@@ -361,12 +381,54 @@ object StorageManager {
         }
     }
 
-    fun finalizeOutput(context: Context, output: PreparedOutput) {
+    fun finalizeOutput(context: Context, output: PreparedOutput): FinalizedOutput {
         runCatching { output.pfd.close() }
         if (output.isMediaStorePending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val cv = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
             runCatching { context.contentResolver.update(output.uri, cv, null, null) }
+
+            var actualName = queryDisplayName(context, output.uri)
+            val matched = actualName.equals(output.displayName, ignoreCase = true) ||
+                actualName.startsWith("${output.displayName}.", ignoreCase = true)
+
+            // Safety net: if MediaProvider still auto-renamed to (1) on IS_PENDING=0, rename our owned URI to (2)+
+            if (!matched && output.baseName.isNotBlank()) {
+                for (n in 2..999) {
+                    val candidate = if (output.extension.isEmpty()) {
+                        "${output.baseName} ($n)"
+                    } else {
+                        "${output.baseName} ($n).${output.extension}"
+                    }
+                    val renameCv = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, candidate)
+                    }
+                    val updated = runCatching {
+                        context.contentResolver.update(output.uri, renameCv, null, null) > 0
+                    }.getOrDefault(false)
+                    if (updated) {
+                        val after = queryDisplayName(context, output.uri)
+                        if (after.equals(candidate, ignoreCase = true) ||
+                            after.startsWith("$candidate.", ignoreCase = true)
+                        ) {
+                            DiagnosticLogger.log(
+                                context,
+                                TAG,
+                                "Post-finalize collision guard renamed $actualName -> $after"
+                            )
+                            actualName = after
+                            break
+                        }
+                    }
+                }
+            }
+            val finalPath = if (output.relativeSubPath.isNotBlank()) {
+                "Download/${output.relativeSubPath}/$actualName"
+            } else {
+                output.displayPath
+            }
+            return FinalizedOutput(actualName, finalPath)
         }
+        return FinalizedOutput(output.displayName, output.displayPath)
     }
 
     fun abortAndDeleteOutput(context: Context, output: PreparedOutput) {

@@ -283,8 +283,8 @@ class LlmeProcessingService : Service() {
                 )
             }
 
-            // 3. Atomic commit (IS_PENDING = 0)
-            StorageManager.finalizeOutput(this, outObj)
+            // 3. Atomic commit (IS_PENDING = 0) with post-finalize naming verification
+            val finalized = StorageManager.finalizeOutput(this, outObj)
             val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
             val finalSize = StorageManager.queryFileSize(this, outObj.uri)
                 .takeIf { it > 0L } ?: stats.bytesWritten.toLong()
@@ -292,13 +292,13 @@ class LlmeProcessingService : Service() {
             DiagnosticLogger.log(
                 this,
                 "Service",
-                "Completed: ${outObj.displayName} bytes=$finalSize pkts=${stats.packetsCopied} ms=$elapsedMs"
+                "Completed: ${finalized.displayName} bytes=$finalSize pkts=${stats.packetsCopied} ms=$elapsedMs"
             )
             ProcessingCoordinator.updateState(
                 ProcessingState.Success(
                     outputUri = outObj.uri,
-                    outputFilename = outObj.displayName,
-                    displayPath = outObj.displayPath,
+                    outputFilename = finalized.displayName,
+                    displayPath = finalized.displayPath,
                     mimeType = mime,
                     oldSizeBytes = config.sourceFileSizeBytes,
                     newSizeBytes = finalSize,
@@ -306,7 +306,7 @@ class LlmeProcessingService : Service() {
                     packetsCopied = stats.packetsCopied.toLong()
                 )
             )
-            postCompletionNotification(outObj.displayName, finalSize, elapsedMs)
+            postCompletionNotification(finalized.displayName, finalSize, elapsedMs)
         } catch (t: Throwable) {
             prepared?.let { StorageManager.abortAndDeleteOutput(this, it) }
             val isCancelled = cancelHandle.isCancelled() ||

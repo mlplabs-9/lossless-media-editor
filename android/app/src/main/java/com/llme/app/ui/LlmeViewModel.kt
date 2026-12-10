@@ -23,6 +23,8 @@ import com.llme.bridge.FfiOutputPlan
 import com.llme.bridge.FfiTrackInfo
 import com.llme.bridge.FfiTrackKind
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -100,6 +102,8 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         SharingStarted.WhileSubscribed(5000L),
         LlmePreferences()
     )
+
+    private var refreshDestJob: Job? = null
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -325,48 +329,58 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSaveLocationMode(mode: SaveLocationMode) {
-        val current = _uiState.value.saveSheet ?: return
-        refreshDestinationState(
-            current.copy(locationMode = mode)
-        )
+        _uiState.update { state ->
+            val current = state.saveSheet ?: return@update state
+            state.copy(saveSheet = current.copy(locationMode = mode))
+        }
+        scheduleDestinationRefresh(debounceMs = 0L)
     }
 
     fun updateManualSubFolder(sub: String) {
-        val current = _uiState.value.saveSheet ?: return
-        refreshDestinationState(
-            current.copy(manualSubFolder = sub)
-        )
+        _uiState.update { state ->
+            val current = state.saveSheet ?: return@update state
+            state.copy(saveSheet = current.copy(manualSubFolder = sub))
+        }
+        scheduleDestinationRefresh(debounceMs = 180L)
     }
 
     fun setExternalFolderUri(treeUri: Uri) {
         StorageManager.tryTakePersistableReadWritePermission(appContext, treeUri)
-        val current = _uiState.value.saveSheet ?: return
         val label = StorageManager.describeTreeUri(appContext, treeUri)
-        refreshDestinationState(
-            current.copy(
-                locationMode = SaveLocationMode.EXTERNAL_SAF,
-                externalTreeUri = treeUri,
-                externalDisplayLabel = label
+        _uiState.update { state ->
+            val current = state.saveSheet ?: return@update state
+            state.copy(
+                saveSheet = current.copy(
+                    locationMode = SaveLocationMode.EXTERNAL_SAF,
+                    externalTreeUri = treeUri,
+                    externalDisplayLabel = label
+                )
             )
-        )
+        }
+        scheduleDestinationRefresh(debounceMs = 0L)
     }
 
-    private fun refreshDestinationState(draft: SaveSheetState) {
-        viewModelScope.launch {
-            val dest = draft.destination
+    private fun scheduleDestinationRefresh(debounceMs: Long) {
+        refreshDestJob?.cancel()
+        refreshDestJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            val snapshot = _uiState.value.saveSheet ?: return@launch
+            val targetDest = snapshot.destination
             val (existing, avail) = withContext(Dispatchers.IO) {
-                StorageManager.listExistingFilenames(appContext, dest) to StorageManager.getAvailableBytes(dest)
+                StorageManager.listExistingFilenames(appContext, targetDest) to StorageManager.getAvailableBytes(targetDest)
             }
-            val dup = LlmeNative.resolveDuplicateName(
-                existingNames = existing,
-                baseName = draft.editableBaseName,
-                extension = draft.extension,
-                renameExistingTo1 = draft.renameExistingChecked,
-                canRenameExisting = true
-            )
-            _uiState.update {
-                it.copy(
-                    saveSheet = draft.copy(
+            _uiState.update { state ->
+                val latest = state.saveSheet ?: return@update state
+                if (latest.destination != targetDest) return@update state
+                val dup = LlmeNative.resolveDuplicateName(
+                    existingNames = existing,
+                    baseName = latest.editableBaseName,
+                    extension = latest.extension,
+                    renameExistingTo1 = latest.renameExistingChecked,
+                    canRenameExisting = true
+                )
+                state.copy(
+                    saveSheet = latest.copy(
                         existingNamesInDest = existing,
                         duplicatePlan = dup,
                         availableBytes = avail

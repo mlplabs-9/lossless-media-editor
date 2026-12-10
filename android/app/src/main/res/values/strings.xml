@@ -1,3 +1,79 @@
 <resources>
     <string name="app_name">LLME</string>
+    <string name="app_full_name">Lossless Media Editor</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_workspace">Workspace</string>
+    <string name="nav_settings">Settings</string>
+
+    <string name="select_media_title">Select Media File</string>
+    <string name="select_media_subtitle">Open MKV, MP4, MOV, WebM, M4A, FLAC, Opus &amp; more directly via Zero-Cache File Descriptor</string>
+    <string name="browse_files_btn">Browse System Files</string>
+    <string name="recent_files_title">Recent Files</string>
+    <string name="recent_files_empty">No recent files yet. Pick a media file to inspect or extract tracks.</string>
+    <string name="remove_entry">Remove</string>
+
+    <string name="tab_mediainfo">MediaInfo</string>
+    <string name="tab_track_manager">Track Manager</string>
+    <string name="no_active_file">No media file open. Choose a file from Home to begin.</string>
+    <string name="go_home_btn">Go to Home</string>
+
+    <string name="copy_report">Copy Report</string>
+    <string name="share_report">Share</string>
+    <string name="hide_folder_path">Hide Folder Path</string>
+    <string name="copy_value">Copy Value</string>
+    <string name="copy_with_label">Copy with Label</string>
+    <string name="copied_toast">Copied to clipboard</string>
+
+
+    <string name="extract_track">Extract</string>
+    <string name="save_new_file">Save New File</string>
+    <string name="select_at_least_one">Select at least 1 track to save</string>
+    <string name="no_change_hint">All tracks are kept in the original container (creates a copy).</string>
+
+    <string name="save_dialog_title">Save Lossless Output</string>
+    <string name="filename_label">File Name</string>
+    <string name="save_location_label">Save Location</string>
+    <string name="loc_auto">Auto</string>
+    <string name="loc_manual">Manual</string>
+    <string name="loc_external">Other Folder</string>
+    <string name="manual_subfolder_label">Optional Subfolder inside Manual</string>
+    <string name="choose_external_folder">Choose Folder</string>
+    <string name="duplicate_notice">A file with this name already exists. New file will save as %1$s</string>
+    <string name="storage_check_fmt">Est. Required: %1$s  ·  Available: %2$s</string>
+    <string name="insufficient_space_err">Not enough free storage space in selected destination.</string>
+    <string name="cancel_btn">Cancel</string>
+    <string name="save_btn">Save</string>
+
+    <string name="saving_title">Saving Lossless File…</string>
+    <string name="saved_success_title">Saved Lossless File</string>
+    <string name="inspect_new_file">Inspect New File</string>
+    <string name="done_btn">Done</string>
+
+    <string name="settings_appearance">Appearance &amp; Language</string>
+    <string name="dark_theme_title">Dark Theme</string>
+    <string name="dark_theme_sub">Monochrome Charcoal palette</string>
+    <string name="language_title">Language</string>
+    <string name="settings_storage">Storage &amp; Diagnostics</string>
+    <string name="default_output_title">Default Output Folder</string>
+    <string name="export_logs_title">Export Diagnostic Logs</string>
+    <string name="export_logs_sub">Share offline technical logs (no personal files included)</string>
+    <string name="about_title">About LLME &amp; Open-Source Licenses</string>
+    <string name="about_sub">Version, core engine status &amp; LGPL FFmpeg notices</string>
+    <string name="notif_saved_title">LLME · Export Complete</string>
+    <string name="notif_failed_title">LLME · Export Failed</string>
+    <string name="existing_subfolders_label">Existing subfolders in Manual</string>
+    <string name="manual_root_chip">Manual (Root)</string>
+    <string name="checking_folder_hint">Checking folder…</string>
+    <string name="rename_existing_checkbox_fmt">Also rename existing file to %1$s</string>
+    <string name="saf_rename_blocked_notice">Existing file was created or renamed outside this install. Grant one-time folder access to Download/#/LLME/Media to enable full renaming and instant detection.</string>
+    <string name="grant_media_folder_btn">Grant Folder Access</string>
+    <string name="revoke_media_folder_btn">Revoke</string>
+    <string name="media_folder_access_title">Full LLME Folder Access (SAF)</string>
+    <string name="media_folder_access_granted">Enabled · full rename &amp; subfolder access in Download/#/LLME/Media</string>
+    <string name="media_folder_access_not_granted">Optional · grant once so files renamed in external file managers can be renamed too</string>
+    <string name="wrong_media_folder_toast">Please select the Download/#/LLME/Media folder</string>
+    <string name="first_launch_folder_title">Allow LLME Folder Access?</string>
+    <string name="first_launch_folder_body">Grant one-time access to the LLME output folder so duplicate numbering, Manual subfolders, and file renaming work smoothly even after external file manager edits. You can skip this and grant it later while saving or in Settings.</string>
+    <string name="not_now_btn">Don\'t Allow</string>
+    <string name="saf_save_optional_hint">Optional: grant one-time access to Download/#/LLME/Media for full duplicate renaming and subfolder detection.</string>
 </resources>

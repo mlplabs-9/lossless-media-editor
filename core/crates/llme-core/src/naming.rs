@@ -31,13 +31,54 @@ pub fn file_stem_and_ext(filename: &str) -> (String, String) {
 fn is_mp4_compatible(track: &TrackInfo) -> bool {
     matches!(
         track.codec_name.as_str(),
-        "h264" | "hevc" | "av1" | "mpeg4" | "vp9"
-            | "aac" | "mp3" | "ac3" | "eac3" | "opus" | "flac" | "alac"
+        "h264"
+            | "hevc"
+            | "av1"
+            | "mpeg4"
+            | "vp9"
+            | "aac"
+            | "mp3"
+            | "ac3"
+            | "eac3"
+            | "opus"
+            | "flac"
+            | "alac"
             | "mov_text"
     )
 }
 
+pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    s[..end].trim_end().to_string()
+}
+
+fn build_safe_base(stem: &str, suffix: &str, ext: &str) -> String {
+    // Reserve space for suffix, extension, and duplicate tag like " (999)" within 255 UTF-8 bytes
+    let reserve = suffix.len() + ext.len() + 10;
+    let max_stem = 255usize.saturating_sub(reserve).max(16);
+    let trimmed_stem = truncate_utf8_bytes(&sanitize_filename(stem), max_stem);
+    let safe_stem = if trimmed_stem.is_empty() {
+        "output"
+    } else {
+        &trimmed_stem
+    };
+    format!("{safe_stem}{suffix}")
+}
+
 fn single_audio_container(codec: &str) -> (&'static str, &'static str) {
+    if codec.starts_with("pcm_") {
+        return ("wav", "wav");
+    }
     match codec {
         "aac" | "alac" => ("m4a", "mp4"),
         "mp3" => ("mp3", "mp3"),
@@ -53,13 +94,14 @@ fn single_subtitle_container(codec: &str) -> (&'static str, &'static str) {
         "subrip" | "srt" | "mov_text" | "text" => ("srt", "srt"),
         "ass" | "ssa" => ("ass", "ass"),
         "webvtt" => ("vtt", "webvtt"),
+        "hdmv_pgs_subtitle" | "pgssub" => ("sup", "sup"),
         _ => ("mks", "matroska"),
     }
 }
 
 pub fn plan_remux_output(info: &MediaInfo, keep_indices: &[i32]) -> OutputPlan {
     let (stem, in_ext) = file_stem_and_ext(&info.file_name);
-    let base_name = format!("{}_llme", sanitize_filename(&stem));
+    let base_name = build_safe_base(&stem, "_llme", "mkv");
 
     let kept: Vec<&TrackInfo> = keep_indices
         .iter()
@@ -76,7 +118,12 @@ pub fn plan_remux_output(info: &MediaInfo, keep_indices: &[i32]) -> OutputPlan {
         } else if in_ext == "mov" && kept.iter().all(|t| is_mp4_compatible(t)) {
             ("mov", "mov")
         } else if in_ext == "webm"
-            && kept.iter().all(|t| matches!(t.codec_name.as_str(), "vp8" | "vp9" | "av1" | "opus" | "vorbis" | "webvtt"))
+            && kept.iter().all(|t| {
+                matches!(
+                    t.codec_name.as_str(),
+                    "vp8" | "vp9" | "av1" | "opus" | "vorbis" | "webvtt"
+                )
+            })
         {
             ("webm", "webm")
         } else {
@@ -146,7 +193,7 @@ pub fn plan_extract_output(info: &MediaInfo, track: &TrackInfo) -> OutputPlan {
                 ("mkv", "matroska")
             };
             OutputPlan {
-                base_name: format!("{clean_stem}_video{kind_ord}"),
+                base_name: build_safe_base(&clean_stem, &format!("_video{kind_ord}"), ext),
                 extension: ext.to_string(),
                 muxer_format: fmt.to_string(),
                 auto_folder: OutputFolder::Videos,
@@ -155,7 +202,7 @@ pub fn plan_extract_output(info: &MediaInfo, track: &TrackInfo) -> OutputPlan {
         TrackKind::Audio => {
             let (ext, fmt) = single_audio_container(&track.codec_name);
             OutputPlan {
-                base_name: format!("{clean_stem}_audio{kind_ord}{lang}"),
+                base_name: build_safe_base(&clean_stem, &format!("_audio{kind_ord}{lang}"), ext),
                 extension: ext.to_string(),
                 muxer_format: fmt.to_string(),
                 auto_folder: OutputFolder::Audio,
@@ -164,7 +211,7 @@ pub fn plan_extract_output(info: &MediaInfo, track: &TrackInfo) -> OutputPlan {
         TrackKind::Subtitle => {
             let (ext, fmt) = single_subtitle_container(&track.codec_name);
             OutputPlan {
-                base_name: format!("{clean_stem}_sub{kind_ord}{lang}"),
+                base_name: build_safe_base(&clean_stem, &format!("_sub{kind_ord}{lang}"), ext),
                 extension: ext.to_string(),
                 muxer_format: fmt.to_string(),
                 auto_folder: OutputFolder::Subtitles,
@@ -192,62 +239,92 @@ pub fn resolve_duplicate_name(
     rename_existing_to_1: bool,
     can_rename_existing: bool,
 ) -> DuplicatePlan {
-    let clean = sanitize_filename(base_name);
     let ext = extension.trim_start_matches('.').to_lowercase();
-    let lower_set: HashSet<String> = existing_names.iter().map(|s| s.to_lowercase()).collect();
+    let max_base = 255usize.saturating_sub(ext.len() + 10).max(16);
+    let clean = truncate_utf8_bytes(&sanitize_filename(base_name), max_base);
+    let safe_base = if clean.is_empty() { "output" } else { &clean };
 
-    let fmt_plain = |b: &str| {
-        if ext.is_empty() { b.to_string() } else { format!("{b}.{ext}") }
+    let format_name = |suffix: Option<u32>| -> String {
+        match (suffix, ext.is_empty()) {
+            (None, true) => safe_base.to_string(),
+            (None, false) => format!("{safe_base}.{ext}"),
+            (Some(n), true) => format!("{safe_base} ({n})"),
+            (Some(n), false) => format!("{safe_base} ({n}).{ext}"),
+        }
     };
-    let fmt_num = |n: u32| {
-        if ext.is_empty() { format!("{clean} ({n})") } else { format!("{clean} ({n}).{ext}") }
+
+    let plain_lower = format_name(None).to_lowercase();
+    let prefix_lower = format!("{} (", safe_base.to_lowercase());
+    let suffix_lower = if ext.is_empty() {
+        ")".to_string()
+    } else {
+        format!(").{ext}")
     };
 
-    let plain_name = fmt_plain(&clean);
-    let has_plain = lower_set.contains(&plain_name.to_lowercase());
-    let has_one = lower_set.contains(&fmt_num(1).to_lowercase());
+    let mut has_plain = false;
+    let mut used_nums = HashSet::<u32>::new();
 
-    let prefix_l = format!("{} (", clean.to_lowercase());
-    let suffix_l = if ext.is_empty() { ")".to_string() } else { format!(").{ext}") };
-    let mut highest_num: u32 = if has_one { 1 } else { 0 };
-    for name in &lower_set {
-        if let Some(rest) = name.strip_prefix(&prefix_l).and_then(|s| s.strip_suffix(&suffix_l)) {
-            if let Ok(n) = rest.parse::<u32>() {
-                if n > highest_num {
-                    highest_num = n;
+    for name in existing_names {
+        let lower = name.trim().to_lowercase();
+        if lower == plain_lower {
+            has_plain = true;
+            continue;
+        }
+        if lower.starts_with(&prefix_lower) && lower.ends_with(&suffix_lower) {
+            let mid_start = prefix_lower.len();
+            let mid_end = lower.len().saturating_sub(suffix_lower.len());
+            if mid_start < mid_end {
+                if let Ok(n) = lower[mid_start..mid_end].parse::<u32>() {
+                    if n >= 1 {
+                        used_nums.insert(n);
+                    }
                 }
             }
         }
     }
 
-    if !has_plain && highest_num == 0 {
+    if !has_plain && used_nums.is_empty() {
         return DuplicatePlan {
-            target_filename: plain_name,
+            target_filename: format_name(None),
             show_rename_checkbox: false,
             rename_existing_to: None,
         };
     }
 
-    if has_plain && highest_num == 0 {
-        let rename_to = if rename_existing_to_1 && can_rename_existing {
-            Some(fmt_num(1))
-        } else {
-            None
-        };
+    if !has_plain {
+        let mut next = 1u32;
+        while used_nums.contains(&next) {
+            next += 1;
+        }
         return DuplicatePlan {
-            target_filename: fmt_num(2),
-            show_rename_checkbox: true,
-            rename_existing_to: rename_to,
+            target_filename: format_name(Some(next)),
+            show_rename_checkbox: false,
+            rename_existing_to: None,
         };
     }
 
-    let mut next = highest_num.saturating_add(1).max(2);
-    while lower_set.contains(&fmt_num(next).to_lowercase()) {
-        next = next.saturating_add(1);
+    // Option B universal rule: whenever plain exists, offer renaming it to the lowest free slot >= 1.
+    let mut rename_slot = 1u32;
+    while used_nums.contains(&rename_slot) {
+        rename_slot += 1;
     }
+
+    let rename_to = if can_rename_existing && rename_existing_to_1 {
+        used_nums.insert(rename_slot);
+        Some(format_name(Some(rename_slot)))
+    } else {
+        None
+    };
+
+    // New file always takes the lowest free slot >= 2 (never (1) while plain exists).
+    let mut next = 2u32;
+    while used_nums.contains(&next) {
+        next += 1;
+    }
+
     DuplicatePlan {
-        target_filename: fmt_num(next),
-        show_rename_checkbox: false,
-        rename_existing_to: None,
+        target_filename: format_name(Some(next)),
+        show_rename_checkbox: can_rename_existing,
+        rename_existing_to: rename_to,
     }
 }

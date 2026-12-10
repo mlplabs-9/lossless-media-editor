@@ -33,7 +33,11 @@ fn main() -> ExitCode {
 
     match args[0].as_str() {
         "version" => {
-            println!("llme-cli {} (FFmpeg {})", env!("CARGO_PKG_VERSION"), ffmpeg_version());
+            println!(
+                "llme-cli {} (FFmpeg {})",
+                env!("CARGO_PKG_VERSION"),
+                ffmpeg_version()
+            );
             ExitCode::SUCCESS
         }
         "info" => {
@@ -64,14 +68,20 @@ fn main() -> ExitCode {
         "remux" if args.len() >= 4 => {
             let in_path = Path::new(&args[1]);
             let out_dir = Path::new(&args[2]);
-            let indices: Result<Vec<i32>, _> = args[3].split(',').map(|s| s.trim().parse::<i32>()).collect();
+            let indices: Result<Vec<i32>, _> = args[3]
+                .split(',')
+                .map(|s| s.trim().parse::<i32>())
+                .collect();
             let Ok(keep) = indices else {
                 eprintln!("ERROR: Invalid track indices list");
                 return ExitCode::FAILURE;
             };
             let info = match inspect_path(in_path) {
                 Ok(i) => i,
-                Err(e) => { eprintln!("ERROR: {e}"); return ExitCode::FAILURE; }
+                Err(e) => {
+                    eprintln!("ERROR: {e}");
+                    return ExitCode::FAILURE;
+                }
             };
             let plan = plan_remux_output(&info, &keep);
             let sub_dir = out_dir.join(plan.auto_folder.dir_name());
@@ -80,18 +90,34 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             let existing = list_dir_names(&sub_dir);
-            let dup = resolve_duplicate_name(&existing, &plan.base_name, &plan.extension, true, true);
+            let dup =
+                resolve_duplicate_name(&existing, &plan.base_name, &plan.extension, true, true);
             if let Some(ref rename_to) = dup.rename_existing_to {
                 let old_path = sub_dir.join(format!("{}.{}", plan.base_name, plan.extension));
                 let _ = fs::rename(&old_path, sub_dir.join(rename_to));
             }
             let out_path = sub_dir.join(&dup.target_filename);
-            match remux_path(in_path, &out_path, Some(&plan.muxer_format), &keep, None, |p| {
-                eprint!("\rProgress: {:5.1}% ({} pkts)", p.progress_pct, p.packets_copied);
-            }) {
+            match remux_path(
+                in_path,
+                &out_path,
+                Some(&plan.muxer_format),
+                &keep,
+                None,
+                |p| {
+                    eprint!(
+                        "\rProgress: {:5.1}% ({} pkts)",
+                        p.progress_pct, p.packets_copied
+                    );
+                },
+            ) {
                 Ok(stats) => {
                     eprintln!();
-                    println!("SAVED: {} ({}, {} packets)", out_path.display(), format_bytes(stats.bytes_written as i64), stats.packets_copied);
+                    println!(
+                        "SAVED: {} ({}, {} packets)",
+                        out_path.display(),
+                        format_bytes(stats.bytes_written as i64),
+                        stats.packets_copied
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -109,7 +135,10 @@ fn main() -> ExitCode {
             let out_dir = Path::new(&args[3]);
             let info = match inspect_path(in_path) {
                 Ok(i) => i,
-                Err(e) => { eprintln!("ERROR: {e}"); return ExitCode::FAILURE; }
+                Err(e) => {
+                    eprintln!("ERROR: {e}");
+                    return ExitCode::FAILURE;
+                }
             };
             let Some(track) = info.tracks.iter().find(|t| t.stream_index == idx) else {
                 eprintln!("ERROR: Track index {idx} not found");
@@ -122,15 +151,28 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             let existing = list_dir_names(&sub_dir);
-            let dup = resolve_duplicate_name(&existing, &plan.base_name, &plan.extension, true, true);
+            let dup =
+                resolve_duplicate_name(&existing, &plan.base_name, &plan.extension, true, true);
             if let Some(ref rename_to) = dup.rename_existing_to {
                 let old_path = sub_dir.join(format!("{}.{}", plan.base_name, plan.extension));
                 let _ = fs::rename(&old_path, sub_dir.join(rename_to));
             }
             let out_path = sub_dir.join(&dup.target_filename);
-            match remux_path(in_path, &out_path, Some(&plan.muxer_format), &[idx], None, |_| {}) {
+            match remux_path(
+                in_path,
+                &out_path,
+                Some(&plan.muxer_format),
+                &[idx],
+                None,
+                |_| {},
+            ) {
                 Ok(stats) => {
-                    println!("EXTRACTED: {} ({}, {} packets)", out_path.display(), format_bytes(stats.bytes_written as i64), stats.packets_copied);
+                    println!(
+                        "EXTRACTED: {} ({}, {} packets)",
+                        out_path.display(),
+                        format_bytes(stats.bytes_written as i64),
+                        stats.packets_copied
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {

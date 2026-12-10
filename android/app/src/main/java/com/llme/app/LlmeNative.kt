@@ -1,9 +1,21 @@
 package com.llme.app
 
+import com.llme.bridge.FfiDuplicatePlan
 import com.llme.bridge.FfiMediaInfo
+import com.llme.bridge.FfiOutputPlan
+import com.llme.bridge.FfiRemuxRequest
+import com.llme.bridge.FfiRemuxStats
+import com.llme.bridge.FfiTrackInfo
+import com.llme.bridge.LlmeCancelHandle
+import com.llme.bridge.LlmeProgressCallback
 import com.llme.bridge.llmeEngineVersion
 import com.llme.bridge.llmeFormatMediainfoReport
 import com.llme.bridge.llmeInspectFd
+import com.llme.bridge.llmePlanExtractOutput
+import com.llme.bridge.llmePlanRemuxOutput
+import com.llme.bridge.llmeRemuxFd
+import com.llme.bridge.llmeResolveDuplicateName
+import com.llme.bridge.llmeSanitizeFilename
 
 object LlmeNative {
     @Volatile
@@ -31,8 +43,54 @@ object LlmeNative {
         return llmeInspectFd(fd, fileName)
     }
 
+    fun remuxFd(
+        request: FfiRemuxRequest,
+        cancel: LlmeCancelHandle?,
+        callback: LlmeProgressCallback?
+    ): FfiRemuxStats {
+        ensureLoaded()
+        return llmeRemuxFd(request, cancel, callback)
+    }
+
+    fun planRemuxOutput(info: FfiMediaInfo, keepIndices: List<Int>): FfiOutputPlan {
+        ensureLoaded()
+        return llmePlanRemuxOutput(info, keepIndices)
+    }
+
+    fun planExtractOutput(info: FfiMediaInfo, track: FfiTrackInfo): FfiOutputPlan {
+        ensureLoaded()
+        return llmePlanExtractOutput(info, track)
+    }
+
+    fun resolveDuplicateName(
+        existingNames: List<String>,
+        baseName: String,
+        extension: String,
+        renameExistingTo1: Boolean,
+        canRenameExisting: Boolean
+    ): FfiDuplicatePlan {
+        ensureLoaded()
+        return llmeResolveDuplicateName(
+            existingNames,
+            baseName,
+            extension,
+            renameExistingTo1,
+            canRenameExisting
+        )
+    }
+
     fun formatReport(info: FfiMediaInfo, fullPath: String?, hidePath: Boolean): String {
         ensureLoaded()
         return llmeFormatMediainfoReport(info, fullPath, hidePath)
+    }
+
+    fun sanitizeFilename(raw: String): String {
+        ensureLoaded()
+        return llmeSanitizeFilename(raw)
+    }
+
+    fun createCancelHandle(): LlmeCancelHandle {
+        ensureLoaded()
+        return LlmeCancelHandle()
     }
 }

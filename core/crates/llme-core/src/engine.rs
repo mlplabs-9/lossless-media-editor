@@ -62,7 +62,9 @@ pub fn ffmpeg_version() -> String {
 
 pub fn inspect_fd(input_fd: i32, filename_hint: &str) -> Result<MediaInfo, LlmeError> {
     if input_fd < 0 {
-        return Err(LlmeError::InvalidArgument("Negative input file descriptor".to_string()));
+        return Err(LlmeError::InvalidArgument(
+            "Negative input file descriptor".to_string(),
+        ));
     }
     let c_hint = CString::new(filename_hint)
         .map_err(|_| LlmeError::InvalidArgument("Filename contains null byte".to_string()))?;
@@ -71,7 +73,13 @@ pub fn inspect_fd(input_fd: i32, filename_hint: &str) -> Result<MediaInfo, LlmeE
 
     // SAFETY: Pointers are valid for the duration of the FFI call.
     let rc = unsafe {
-        sys::llme_probe_fd(input_fd, c_hint.as_ptr(), &mut raw, err_buf.as_mut_ptr(), err_buf.len())
+        sys::llme_probe_fd(
+            input_fd,
+            c_hint.as_ptr(),
+            &mut raw,
+            err_buf.as_mut_ptr(),
+            err_buf.len(),
+        )
     };
     if rc != sys::LLME_OK {
         return Err(map_rc(rc, c_buf_to_string(&err_buf)));
@@ -109,11 +117,19 @@ pub fn inspect_fd(input_fd: i32, filename_hint: &str) -> Result<MediaInfo, LlmeE
         }
     }
 
-    let file_name = filename_hint.rsplit(['/', '\\']).next().unwrap_or(filename_hint).to_string();
+    let file_name = filename_hint
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(filename_hint)
+        .to_string();
+    let raw_fmt = c_buf_to_string(&raw.format_name);
+    let raw_long = c_buf_to_string(&raw.format_long_name);
+    let (format_name, format_long_name) =
+        crate::format::normalize_container_format(&raw_fmt, &raw_long, &file_name);
     let info = MediaInfo {
         file_name,
-        format_name: c_buf_to_string(&raw.format_name),
-        format_long_name: c_buf_to_string(&raw.format_long_name),
+        format_name,
+        format_long_name,
         duration_us: raw.duration_us,
         file_size: raw.file_size,
         overall_bitrate: raw.overall_bitrate,
@@ -142,7 +158,11 @@ unsafe extern "C" fn progress_callback(
     }
     // SAFETY: user_data points to a valid ProgressTrampoline on the caller's stack.
     let state = unsafe { &mut *(user_data as *mut ProgressTrampoline<'_>) };
-    (state.cb)(ProgressUpdate { progress_pct, bytes_written, packets_copied });
+    (state.cb)(ProgressUpdate {
+        progress_pct,
+        bytes_written,
+        packets_copied,
+    });
 }
 
 pub fn remux_fd<F>(
@@ -154,7 +174,9 @@ where
     F: FnMut(ProgressUpdate),
 {
     if req.keep_indices.is_empty() {
-        return Err(LlmeError::InvalidArgument("At least one track must be selected".to_string()));
+        return Err(LlmeError::InvalidArgument(
+            "At least one track must be selected".to_string(),
+        ));
     }
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(LlmeError::Cancelled);
@@ -165,14 +187,15 @@ where
     let c_out_hint = CString::new(req.output_hint)
         .map_err(|_| LlmeError::InvalidArgument("Output hint contains null byte".to_string()))?;
     let c_out_fmt = match req.output_format {
-        Some(f) if !f.is_empty() => Some(
-            CString::new(f)
-                .map_err(|_| LlmeError::InvalidArgument("Output format contains null byte".to_string()))?,
-        ),
+        Some(f) if !f.is_empty() => Some(CString::new(f).map_err(|_| {
+            LlmeError::InvalidArgument("Output format contains null byte".to_string())
+        })?),
         _ => None,
     };
 
-    let mut trampoline = ProgressTrampoline { cb: &mut on_progress };
+    let mut trampoline = ProgressTrampoline {
+        cb: &mut on_progress,
+    };
     let mut stats = sys::LlmeRemuxStats::default();
     let mut err_buf = [0 as c_char; 512];
     let cancel_ptr = cancel.map_or(std::ptr::null(), CancelToken::as_ptr);
@@ -226,8 +249,14 @@ where
 {
     let in_file = File::open(input_path).map_err(|e| LlmeError::IoError(e.to_string()))?;
     let out_file = File::create(output_path).map_err(|e| LlmeError::IoError(e.to_string()))?;
-    let in_hint = input_path.file_name().and_then(|s| s.to_str()).unwrap_or("input");
-    let out_hint = output_path.file_name().and_then(|s| s.to_str()).unwrap_or("output.mkv");
+    let in_hint = input_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("input");
+    let out_hint = output_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("output.mkv");
 
     let req = RemuxRequest {
         input_fd: in_file.as_raw_fd(),

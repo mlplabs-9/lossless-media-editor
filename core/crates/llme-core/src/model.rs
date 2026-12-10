@@ -52,13 +52,22 @@ pub struct MediaInfo {
 
 impl MediaInfo {
     pub fn video_count(&self) -> usize {
-        self.tracks.iter().filter(|t| t.kind == TrackKind::Video).count()
+        self.tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .count()
     }
     pub fn audio_count(&self) -> usize {
-        self.tracks.iter().filter(|t| t.kind == TrackKind::Audio).count()
+        self.tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio)
+            .count()
     }
     pub fn subtitle_count(&self) -> usize {
-        self.tracks.iter().filter(|t| t.kind == TrackKind::Subtitle).count()
+        self.tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Subtitle)
+            .count()
     }
 }
 
@@ -116,7 +125,9 @@ pub struct CancelToken {
 
 impl CancelToken {
     pub fn new() -> Self {
-        Self { flag: Arc::new(AtomicI32::new(0)) }
+        Self {
+            flag: Arc::new(AtomicI32::new(0)),
+        }
     }
     pub fn cancel(&self) {
         self.flag.store(1, Ordering::SeqCst);

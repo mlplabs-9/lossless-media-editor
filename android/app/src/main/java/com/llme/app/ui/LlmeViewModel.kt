@@ -431,7 +431,7 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             canRenameExisting = true
         )
         val target = probe.renameExistingTo ?: return null
-        val match = Regex("\((\d+)\)(?:\.[^.]+)?$").find(target)
+        val match = Regex("""\((\d+)\)(?:\.[^.]+)?$""").find(target)
         return match?.groupValues?.getOrNull(1)?.let { "($it)" } ?: "(1)"
     }
 

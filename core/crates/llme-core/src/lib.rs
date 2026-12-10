@@ -62,7 +62,7 @@ mod tests {
         let existing_2_optout = vec!["Movie_llme.mkv".to_string(), "Movie_llme (2).mkv".to_string()];
         let p3b = resolve_duplicate_name(&existing_2_optout, "Movie_llme", "mkv", true, true);
         assert_eq!(p3b.target_filename, "Movie_llme (3).mkv");
-        assert!(!p3b.show_rename_checkbox);
+        assert!(p3b.show_rename_checkbox);
     }
 
     #[test]
@@ -182,7 +182,39 @@ mod tests {
             true,
         );
         assert_eq!(p1.target_filename, "movie_llme (2).mkv");
-        assert!(!p1.show_rename_checkbox);
+        assert!(p1.show_rename_checkbox);
+        assert_eq!(p1.rename_existing_to.as_deref(), Some("movie_llme (1).mkv"));
+
+        // Plain + (2) (e.g. user removed (1) in file manager) -> target (3) AND offer rename plain -> (1)
+        let p_re1 = resolve_duplicate_name(
+            &[
+                "movie_llme.mkv".to_string(),
+                "movie_llme (2).mkv".to_string(),
+            ],
+            "movie_llme",
+            "mkv",
+            true,
+            true,
+        );
+        assert_eq!(p_re1.target_filename, "movie_llme (3).mkv");
+        assert!(p_re1.show_rename_checkbox);
+        assert_eq!(p_re1.rename_existing_to.as_deref(), Some("movie_llme (1).mkv"));
+
+        // Plain + (1) + (2) -> (1) already occupied, so do NOT show rename checkbox
+        let p_has1 = resolve_duplicate_name(
+            &[
+                "movie_llme.mkv".to_string(),
+                "movie_llme (1).mkv".to_string(),
+                "movie_llme (2).mkv".to_string(),
+            ],
+            "movie_llme",
+            "mkv",
+            true,
+            true,
+        );
+        assert_eq!(p_has1.target_filename, "movie_llme (3).mkv");
+        assert!(!p_has1.show_rename_checkbox);
+        assert_eq!(p_has1.rename_existing_to, None);
 
         // Plain deleted + (2), (3), (4) exist -> fills missing (1)
         let p2 = resolve_duplicate_name(

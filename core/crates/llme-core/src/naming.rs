@@ -272,27 +272,21 @@ pub fn resolve_duplicate_name(
         };
     }
 
-    if has_plain && used_nums.is_empty() {
-        let rename_to = if rename_existing_to_1 && can_rename_existing {
-            Some(format_name(Some(1)))
-        } else {
-            None
-        };
-        return DuplicatePlan {
-            target_filename: format_name(Some(2)),
-            show_rename_checkbox: can_rename_existing,
-            rename_existing_to: rename_to,
-        };
-    }
-
     let mut next = if has_plain { 2u32 } else { 1u32 };
     while used_nums.contains(&next) {
         next += 1;
     }
 
+    let can_offer_rename_to_1 = has_plain && !used_nums.contains(&1) && can_rename_existing;
+    let rename_to = if can_offer_rename_to_1 && rename_existing_to_1 {
+        Some(format_name(Some(1)))
+    } else {
+        None
+    };
+
     DuplicatePlan {
         target_filename: format_name(Some(next)),
-        show_rename_checkbox: false,
-        rename_existing_to: None,
+        show_rename_checkbox: can_offer_rename_to_1,
+        rename_existing_to: rename_to,
     }
 }

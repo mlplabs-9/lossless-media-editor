@@ -396,6 +396,10 @@ object StorageManager {
         val plainOwned = hasOwnedMediaStoreEntry(context, destination, plainName)
         if (plainOwned) {
             addKnown(plainName)
+            val oneName = fmtName(1)
+            if (known.none { it.equals(oneName, ignoreCase = true) } && !isFreeCached(oneName)) {
+                addKnown(oneName)
+            }
         } else if (!isFreeCached(plainName)) {
             // Hidden non-owned plain file exists on disk -> skip (1) and hide rename checkbox
             addKnown(plainName)

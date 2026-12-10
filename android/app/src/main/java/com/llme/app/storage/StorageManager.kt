@@ -191,28 +191,34 @@ object StorageManager {
         }
         walkDirs(manualRoot, "", 1)
 
-        // 2. Merge subfolders known to MediaStore Downloads under Manual/
+        // 2. Merge subfolders known to MediaStore (Downloads + Files) under Manual/
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val basePrefix = "${Environment.DIRECTORY_DOWNLOADS}/#/LLME/Media/Manual/"
             val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? COLLATE NOCASE"
-            runCatching {
-                context.contentResolver.query(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                    arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
-                    sel,
-                    arrayOf("$basePrefix%"),
-                    null
-                )?.use { c ->
-                    val col = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
-                    while (c.moveToNext()) {
-                        val rp = if (col >= 0) c.getString(col) else null
-                        if (rp != null && rp.length > basePrefix.length) {
-                            val sub = rp.substring(basePrefix.length).trim('/')
-                            if (sub.isNotEmpty()) {
-                                var acc = ""
-                                for (part in sub.split('/').filter { it.isNotBlank() }) {
-                                    acc = if (acc.isEmpty()) part else "$acc/$part"
-                                    record(acc)
+            val uris = listOf(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                MediaStore.Files.getContentUri("external")
+            )
+            for (queryUri in uris) {
+                runCatching {
+                    context.contentResolver.query(
+                        queryUri,
+                        arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
+                        sel,
+                        arrayOf("$basePrefix%"),
+                        null
+                    )?.use { c ->
+                        val col = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                        while (c.moveToNext()) {
+                            val rp = if (col >= 0) c.getString(col) else null
+                            if (rp != null && rp.length > basePrefix.length) {
+                                val sub = rp.substring(basePrefix.length).trim('/')
+                                if (sub.isNotEmpty()) {
+                                    var acc = ""
+                                    for (part in sub.split('/').filter { it.isNotBlank() }) {
+                                        acc = if (acc.isEmpty()) part else "$acc/$part"
+                                        record(acc)
+                                    }
                                 }
                             }
                         }
@@ -251,7 +257,6 @@ object StorageManager {
                             }
                         }
                     }
-                    // Also merge visible directory entries if readable
                     val directDir = File(
                         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                         destination.relativeSubPath()
@@ -304,7 +309,16 @@ object StorageManager {
         mimeType: String
     ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
-        val relDir = "${Environment.DIRECTORY_DOWNLOADS}/${destination.relativeSubPath()}"
+        val subPath = destination.relativeSubPath()
+        val relDir = "${Environment.DIRECTORY_DOWNLOADS}/$subPath"
+        val downloadsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val targetDir = File(downloadsRoot, subPath)
+
+        var nearestExisting: File? = targetDir
+        while (nearestExisting != null && !nearestExisting.exists()) {
+            nearestExisting = nearestExisting.parentFile
+        }
+
         val cv = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, candidate)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
@@ -319,6 +333,13 @@ object StorageManager {
             matchesCandidate(assigned, candidate)
         } finally {
             runCatching { context.contentResolver.delete(probeUri, null, null) }
+            var cur: File? = targetDir
+            while (cur != null && cur != nearestExisting && cur != downloadsRoot) {
+                val empty = runCatching { cur.isDirectory && (cur.list()?.isEmpty() == true) }.getOrDefault(false)
+                if (!empty) break
+                runCatching { cur.delete() }
+                cur = cur.parentFile
+            }
         }
     }
 
@@ -336,21 +357,6 @@ object StorageManager {
         if (destination.mode == SaveLocationMode.EXTERNAL_SAF || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             val plan = LlmeNative.resolveDuplicateName(visible, cleanBase, cleanExt, renameExistingTo1, true)
             return VerifiedDuplicateResult(visible, plan, true)
-        }
-
-        // Avoid creating empty junk folders while typing a brand-new Manual subfolder name
-        if (destination.mode == SaveLocationMode.MANUAL && destination.manualSubFolder.isNotBlank() && visible.isEmpty()) {
-            val subPath = destination.relativeSubPath()
-            val directDir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                subPath
-            )
-            val cleanRel = subPath.removePrefix("#/LLME/Media/Manual/").trim('/')
-            val existsInKnown = listManualSubfolders(context).any { it.equals(cleanRel, ignoreCase = true) }
-            if (!directDir.isDirectory && !existsInKnown) {
-                val plan = LlmeNative.resolveDuplicateName(emptyList(), cleanBase, cleanExt, renameExistingTo1, true)
-                return VerifiedDuplicateResult(emptyList(), plan, true)
-            }
         }
 
         val mime = mimeForExtension(cleanExt)
@@ -550,7 +556,7 @@ object StorageManager {
                 } else {
                     val dir = File(
                         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                        destination.relativeSubPath()
+                        subPath
                     ).apply { mkdirs() }
                     val file = File(dir, targetFilename)
                     val pfd = ParcelFileDescriptor.open(
@@ -561,7 +567,7 @@ object StorageManager {
                         uri = Uri.fromFile(file),
                         pfd = pfd,
                         displayName = targetFilename,
-                        displayPath = "Download/${destination.relativeSubPath()}/$targetFilename",
+                        displayPath = "Download/$subPath/$targetFilename",
                         isMediaStorePending = false,
                         legacyFile = file
                     )
@@ -580,17 +586,28 @@ object StorageManager {
             val matched = actualName.equals(output.displayName, ignoreCase = true) ||
                 actualName.startsWith("${output.displayName}.", ignoreCase = true)
 
-            // Safety net: if MediaProvider still auto-renamed on IS_PENDING=0, rename our owned URI to lowest free slot
             if (!matched && output.baseName.isNotBlank()) {
                 val plainName = if (output.extension.isEmpty()) output.baseName else "${output.baseName}.${output.extension}"
-                val probeDest = SaveDestination(
-                    mode = SaveLocationMode.MANUAL,
-                    autoFolder = FfiOutputFolder.MANUAL,
-                    manualSubFolder = output.relativeSubPath.removePrefix("#/LLME/Media/Manual").trim('/')
-                )
-                val startNum = if (output.relativeSubPath.startsWith("#/LLME/Media/Manual") &&
-                    isSlotFreeOnDisk(context, probeDest, plainName, mimeForExtension(output.extension))
-                ) 1 else 2
+                val probeDest = when {
+                    output.relativeSubPath.startsWith("#/LLME/Media/Manual") -> SaveDestination(
+                        mode = SaveLocationMode.MANUAL,
+                        autoFolder = FfiOutputFolder.MANUAL,
+                        manualSubFolder = output.relativeSubPath.removePrefix("#/LLME/Media/Manual").trim('/')
+                    )
+                    output.relativeSubPath.endsWith("/Audio") -> SaveDestination(
+                        mode = SaveLocationMode.AUTO,
+                        autoFolder = FfiOutputFolder.AUDIO
+                    )
+                    output.relativeSubPath.endsWith("/Subtitles") -> SaveDestination(
+                        mode = SaveLocationMode.AUTO,
+                        autoFolder = FfiOutputFolder.SUBTITLES
+                    )
+                    else -> SaveDestination(
+                        mode = SaveLocationMode.AUTO,
+                        autoFolder = FfiOutputFolder.VIDEOS
+                    )
+                }
+                val startNum = if (isSlotFreeOnDisk(context, probeDest, plainName, mimeForExtension(output.extension))) 1 else 2
                 for (n in startNum..999) {
                     val candidate = if (output.extension.isEmpty()) {
                         "${output.baseName} ($n)"

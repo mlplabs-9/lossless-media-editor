@@ -42,7 +42,7 @@ object DiagnosticLogger {
             val exportFile = File(dir, "LLME_Diagnostic_Report.txt")
             val header = buildString {
                 appendLine("=== LLME Diagnostic Log (Offline · Privacy Safe) ===")
-                appendLine("App Version : 0.1.0-alpha.9")
+                appendLine("App Version : 0.1.0-alpha.10")
                 appendLine("Core Engine : $engineVersion")
                 appendLine("Android     : ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
                 appendLine("Primary ABI : ${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")

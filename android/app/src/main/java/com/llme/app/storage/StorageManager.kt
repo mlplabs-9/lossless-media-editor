@@ -292,6 +292,15 @@ object StorageManager {
 
         val mime = mimeForExtension(cleanExt)
         val known = visible.toMutableList()
+        val probeCache = mutableMapOf<String, Boolean>()
+
+        fun isFreeCached(candidate: String): Boolean {
+            val key = candidate.lowercase()
+            return probeCache.getOrPut(key) {
+                isSlotFreeOnDisk(context, destination, candidate, mime)
+            }
+        }
+
         fun addKnown(name: String) {
             if (known.none { it.equals(name, ignoreCase = true) }) known.add(name)
         }
@@ -306,22 +315,30 @@ object StorageManager {
         val plainOwned = hasOwnedMediaStoreEntry(context, destination, plainName)
         if (plainOwned) {
             addKnown(plainName)
-        } else if (!isSlotFreeOnDisk(context, destination, plainName, mime)) {
-            // Hidden non-owned plain file exists on disk -> never suggest (1) and hide rename checkbox
+            val one = fmtName(1)
+            if (known.none { it.equals(one, ignoreCase = true) } && !isFreeCached(one)) {
+                addKnown(one)
+            }
+        } else if (!isFreeCached(plainName)) {
+            // Hidden non-owned plain file exists on disk -> skip (1) and hide rename checkbox
             addKnown(plainName)
         }
 
-        // If no owned files are visible and plain is free, check hidden (1)/(2) so deleted-plain case fills (1)
+        // If no owned files are visible and plain is free, probe hidden numbered files (1..30)
+        // and stop on the first match so deleted-plain + (3)/(4)/(5) fills (1)
         if (known.isEmpty()) {
-            val one = fmtName(1)
-            val two = fmtName(2)
-            if (!isSlotFreeOnDisk(context, destination, one, mime)) addKnown(one)
-            if (!isSlotFreeOnDisk(context, destination, two, mime)) addKnown(two)
+            for (n in 1..30) {
+                val numbered = fmtName(n)
+                if (!isFreeCached(numbered)) {
+                    addKnown(numbered)
+                    break
+                }
+            }
         }
 
         var plan = LlmeNative.resolveDuplicateName(known, cleanBase, cleanExt, renameExistingTo1, plainOwned)
         for (attempt in 0 until 64) {
-            if (isSlotFreeOnDisk(context, destination, plan.targetFilename, mime)) {
+            if (isFreeCached(plan.targetFilename)) {
                 return VerifiedDuplicateResult(known, plan, plainOwned)
             }
             addKnown(plan.targetFilename)

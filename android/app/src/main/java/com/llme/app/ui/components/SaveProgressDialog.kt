@@ -73,7 +73,6 @@ fun SaveAndProgressOverlay(
                     onUpdateManualSubFolder = onUpdateManualSubFolder,
                 onSelectManualSubFolder = onSelectManualSubFolder,
                     onPickExternalTree = onPickExternalTree,
-                onGrantMediaRootTree = onGrantMediaRootTree,
                     onGrantMediaRootTree = onGrantMediaRootTree,
                     onConfirmSave = onConfirmSave,
                     onInspectOutput = onInspectOutput,
@@ -98,6 +97,7 @@ fun SaveAndProgressOverlay(
                 onUpdateManualSubFolder = onUpdateManualSubFolder,
                 onSelectManualSubFolder = onSelectManualSubFolder,
                 onPickExternalTree = onPickExternalTree,
+                onGrantMediaRootTree = onGrantMediaRootTree,
                 onConfirmSave = onConfirmSave,
                 onInspectOutput = onInspectOutput,
                 onDismiss = onDismiss

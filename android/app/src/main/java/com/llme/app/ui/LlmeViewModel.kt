@@ -12,6 +12,7 @@ import com.llme.app.data.LlmePreferences
 import com.llme.app.data.PreferencesStore
 import com.llme.app.data.RecentFileEntry
 import com.llme.app.service.ProcessingCoordinator
+import com.llme.app.service.ProcessingState
 import com.llme.app.service.ProcessingJobConfig
 import com.llme.app.storage.SaveDestination
 import com.llme.app.storage.SaveLocationMode

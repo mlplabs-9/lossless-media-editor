@@ -69,7 +69,6 @@ fun SaveAndProgressOverlay(
                     onSelectLocationMode = onSelectLocationMode,
                     onUpdateManualSubFolder = onUpdateManualSubFolder,
                 onSelectManualSubFolder = onSelectManualSubFolder,
-                    onSelectManualSubFolder = onSelectManualSubFolder,
                     onPickExternalTree = onPickExternalTree,
                     onConfirmSave = onConfirmSave,
                     onInspectOutput = onInspectOutput,

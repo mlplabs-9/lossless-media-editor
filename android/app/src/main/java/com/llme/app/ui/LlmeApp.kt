@@ -1,10 +1,15 @@
 package com.llme.app.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.AssetManager
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -33,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -57,6 +63,7 @@ import com.llme.app.ui.screens.SettingsScreen
 import com.llme.app.ui.screens.WorkspaceScreen
 import com.llme.app.ui.theme.LlmeTheme
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @Composable
 fun LlmeApp(viewModel: LlmeViewModel) {
@@ -113,6 +120,30 @@ fun LlmeApp(viewModel: LlmeViewModel) {
         }
     }
 
+    val baseConfig = LocalConfiguration.current
+    val activeLangTag = if (prefs.isLoaded) prefs.languageTag.ifBlank { "en" } else null
+    val localizedConfig = remember(baseConfig, activeLangTag) {
+        if (activeLangTag == null) {
+            baseConfig
+        } else {
+            Configuration(baseConfig).apply {
+                setLocale(Locale.forLanguageTag(activeLangTag))
+            }
+        }
+    }
+    val localizedContext = remember(context, localizedConfig, activeLangTag) {
+        if (activeLangTag == null) {
+            context
+        } else {
+            val res = context.createConfigurationContext(localizedConfig).resources
+            LocalizedContextWrapper(context, res)
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalContext provides localizedContext,
+        LocalConfiguration provides localizedConfig
+    ) {
     LlmeTheme(darkTheme = prefs.darkTheme) {
         BoxWithConstraints(
             modifier = Modifier
@@ -120,12 +151,19 @@ fun LlmeApp(viewModel: LlmeViewModel) {
                 .background(MaterialTheme.colorScheme.background)
         ) {
             val isTablet = maxWidth >= 600.dp
+            val showInlineHeaderNav = maxWidth >= 760.dp
             val isHindi = prefs.languageTag.startsWith("hi")
             val toggleLang = { viewModel.setLanguage(if (isHindi) "en" else "hi") }
             val toggleTheme = { viewModel.setDarkTheme(!prefs.darkTheme) }
 
             if (isTablet) {
                 val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+                BackHandler(enabled = drawerState.isOpen || ui.currentTab != AppTab.HOME) {
+                    when {
+                        drawerState.isOpen -> scope.launch { drawerState.close() }
+                        ui.currentTab != AppTab.HOME -> viewModel.selectTab(AppTab.HOME)
+                    }
+                }
                 ModalNavigationDrawer(
                     drawerState = drawerState,
                     scrimColor = Color.Black.copy(alpha = if (prefs.darkTheme) 0.72f else 0.30f),
@@ -292,6 +330,7 @@ fun LlmeApp(viewModel: LlmeViewModel) {
                         ) {
                             MinimalTopHeader(
                                 isTablet = true,
+                                showInlineNav = showInlineHeaderNav,
                                 darkTheme = prefs.darkTheme,
                                 isHindi = isHindi,
                                 currentTab = ui.currentTab,
@@ -316,6 +355,9 @@ fun LlmeApp(viewModel: LlmeViewModel) {
                 }
             } else {
                 // Phone layout: Clean top bar + Bottom Navigation Bar (no side drawer)
+                BackHandler(enabled = ui.currentTab != AppTab.HOME) {
+                    viewModel.selectTab(AppTab.HOME)
+                }
                 Surface(
                     color = MaterialTheme.colorScheme.background,
                     modifier = Modifier.fillMaxSize()
@@ -327,6 +369,7 @@ fun LlmeApp(viewModel: LlmeViewModel) {
                     ) {
                         MinimalTopHeader(
                             isTablet = false,
+                            showInlineNav = false,
                             darkTheme = prefs.darkTheme,
                             isHindi = isHindi,
                             currentTab = ui.currentTab,
@@ -441,11 +484,13 @@ fun LlmeApp(viewModel: LlmeViewModel) {
             }
         }
     }
+    }
 }
 
 @Composable
 private fun MinimalTopHeader(
     isTablet: Boolean,
+    showInlineNav: Boolean,
     darkTheme: Boolean,
     isHindi: Boolean,
     currentTab: AppTab,
@@ -518,7 +563,7 @@ private fun MinimalTopHeader(
                 )
             }
 
-            if (isTablet) {
+            if (showInlineNav) {
                 Spacer(Modifier.width(6.dp))
                 HeaderNavPill(
                     label = stringResource(R.string.nav_home),
@@ -846,4 +891,12 @@ private fun ScreenHost(
             )
         }
     }
+}
+
+private class LocalizedContextWrapper(
+    base: Context,
+    private val localizedResources: Resources
+) : ContextWrapper(base) {
+    override fun getResources(): Resources = localizedResources
+    override fun getAssets(): AssetManager = localizedResources.assets
 }

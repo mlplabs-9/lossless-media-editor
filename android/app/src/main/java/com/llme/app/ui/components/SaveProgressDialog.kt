@@ -124,6 +124,7 @@ fun SaveAndProgressOverlay(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SaveOverlayContent(
     sheetState: SaveSheetState,
@@ -159,6 +160,7 @@ private fun SaveOverlayContent(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 22.dp, vertical = 18.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -236,7 +238,10 @@ private fun SaveOverlayContent(
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         LocationPill(
                             label = stringResource(R.string.loc_auto),
                             selected = sheetState.locationMode == SaveLocationMode.AUTO,
@@ -558,7 +563,7 @@ private fun SaveOverlayContent(
                 val writtenStr = Formatter.formatShortFileSize(context, processingState.bytesWritten)
                 val totalStr = Formatter.formatShortFileSize(context, processingState.estimatedTotalBytes)
                 val speedMb = processingState.speedBytesPerSec / (1024.0 * 1024.0)
-                val etaText = processingState.etaSeconds?.let { " · ETA ${it}s" } ?: ""
+                val etaText = processingState.etaSeconds?.let { " · ETA ${it.coerceAtLeast(1)}s" } ?: ""
                 Text(
                     text = "%.1f%%  ·  %.1f MB/s  ·  %s / %s%s".format(
                         processingState.progressPct,

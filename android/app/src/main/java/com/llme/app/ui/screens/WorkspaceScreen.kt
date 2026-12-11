@@ -356,6 +356,7 @@ fun WorkspaceScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WorkspaceSummaryCard(
     isTablet: Boolean,
@@ -393,14 +394,15 @@ private fun WorkspaceSummaryCard(
                     letterSpacing = (-0.4).sp,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     ) {
                         if (vCount > 0) CountDotPill(vDot, "${vCount}V")
                         if (aCount > 0) CountDotPill(aDot, "${aCount}A")
@@ -427,7 +429,7 @@ private fun WorkspaceSummaryCard(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             val stats = listOf(
-                stringResource(R.string.label_format) to info.formatName.uppercase(),
+                stringResource(R.string.label_format) to info.formatName.substringBefore(',').uppercase(),
                 stringResource(R.string.label_size) to Formatter.formatShortFileSize(context, info.fileSize),
                 stringResource(R.string.label_duration) to formatDurationUs(info.durationUs),
                 stringResource(R.string.label_bitrate) to formatBitrate(info.overallBitrate)
@@ -668,7 +670,14 @@ private fun SpecSectionBlock(
                     )
                     Switch(
                         checked = hideFolderPath,
-                        onCheckedChange = onToggleHideFolderPath
+                        onCheckedChange = onToggleHideFolderPath,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                        )
                     )
                 }
             }
@@ -917,7 +926,7 @@ private fun buildMediaInfoCards(
         InfoCardModel(
             title = generalTitle,
             dotColor = null,
-            badgeText = info.formatName.uppercase(),
+            badgeText = info.formatName.substringBefore(',').uppercase(),
             rows = listOf(
                 "File" to info.fileName,
                 "Format" to "${info.formatName.uppercase()} (${info.formatLongName})",

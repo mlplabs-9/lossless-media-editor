@@ -299,14 +299,12 @@ private fun MediaPickerHeroCard(
                         )
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = stringResource(R.string.picker_offline_badge),
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                    modifier = Modifier.align(Alignment.CenterVertically)
-                )
             }
+            Text(
+                text = stringResource(R.string.picker_offline_badge),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+            )
         }
     }
 }

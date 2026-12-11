@@ -76,4 +76,24 @@
     <string name="first_launch_folder_body">Grant one-time access to the LLME output folder so duplicate numbering, Manual subfolders, and file renaming work smoothly even after external file manager edits. You can skip this and grant it later while saving or in Settings.</string>
     <string name="not_now_btn">Don\'t Allow</string>
     <string name="saf_save_optional_hint">Optional: grant one-time access to Download/#/LLME/Media for full duplicate renaming and subfolder detection.</string>
+    <string name="open_file_short">Open file</string>
+    <string name="hero_subtitle">Inspect streams, remove unwanted tracks, and extract audio or subtitles without re-encoding.</string>
+    <string name="picker_offline_badge">Offline · Stream copy</string>
+    <string name="home_footnote">Offline &amp; lossless · Default output: Download/#/LLME/Media/</string>
+    <string name="recents_tap_hint">Tap to inspect or edit tracks</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="appearance_title">Appearance</string>
+    <string name="appearance_sub">Pure white light mode or pitch-black dark mode</string>
+    <string name="language_sub">Switch instantly between English and Hindi</string>
+    <string name="export_logs_btn">Export</string>
+    <string name="label_format">Format</string>
+    <string name="label_size">Size</string>
+    <string name="label_duration">Duration</string>
+    <string name="label_bitrate">Bitrate</string>
+    <string name="label_general">General</string>
+    <string name="label_video">Video</string>
+    <string name="label_audio">Audio</string>
+    <string name="label_subtitles">Subtitles</string>
+    <string name="label_chapters">Chapters &amp; attachments</string>
 </resources>

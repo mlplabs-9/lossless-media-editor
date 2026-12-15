@@ -416,7 +416,7 @@ fun ExternalTrackSyncDialog(
                             }
                         },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                         suffix = {
                             Text(
                                 text = "ms",

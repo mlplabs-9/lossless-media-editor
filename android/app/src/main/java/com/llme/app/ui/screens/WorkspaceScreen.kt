@@ -62,6 +62,9 @@ fun WorkspaceScreen(
     session: ActiveMediaSession?,
     subTab: Int,
     hideFolderPath: Boolean,
+    isOpeningFile: Boolean = false,
+    bannerMessage: String? = null,
+    onDismissBanner: () -> Unit = {},
     remuxPreviewPlan: FfiOutputPlan?,
     remuxCompat: FfiRemuxCompatibility?,
     onSelectSubTab: (Int) -> Unit,
@@ -223,6 +226,54 @@ fun WorkspaceScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
+                if (isOpeningFile) {
+                    item(key = "ws_loading") {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(CircleShape)
+                        )
+                    }
+                }
+
+                if (!bannerMessage.isNullOrBlank()) {
+                    item(key = "ws_banner") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = bannerMessage,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = onDismissBanner,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.cancel_btn),
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item {
                     WorkspaceSummaryCard(
                         isTablet = isTablet,

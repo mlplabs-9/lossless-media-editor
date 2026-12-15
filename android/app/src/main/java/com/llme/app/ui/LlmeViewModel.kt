@@ -51,6 +51,8 @@ data class ExternalTrackItem(
     val uid: String,
     val sourceUri: Uri,
     val sourceFileName: String,
+    val sourceFileSize: Long = 0L,
+    val sourceTrackCount: Int = 1,
     val sourceDurationUs: Long,
     val trackInfo: FfiTrackInfo,
     val title: String,
@@ -221,6 +223,8 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isOpeningFile = false,
+                        pendingExternalImport = null,
+                        editingExternalTrack = null,
                         activeSession = ActiveMediaSession(
                             uri = uri,
                             info = info,
@@ -467,6 +471,10 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             uid = UUID.randomUUID().toString(),
             sourceUri = uri,
             sourceFileName = fileName,
+            sourceFileSize = extInfo.fileSize,
+            sourceTrackCount = extInfo.tracks.count {
+                it.kind == FfiTrackKind.VIDEO || it.kind == FfiTrackKind.AUDIO || it.kind == FfiTrackKind.SUBTITLE
+            }.coerceAtLeast(1),
             sourceDurationUs = extInfo.durationUs,
             trackInfo = track,
             title = cleanTitle,
@@ -961,7 +969,10 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun estimateOutputBytes(info: FfiMediaInfo, keepIndices: List<Int>): Long {
         if (info.fileSize <= 0L) return 1024L * 1024L
-        if (keepIndices.size >= info.tracks.size) return info.fileSize
+        val selectableCount = info.tracks.count {
+            it.kind == FfiTrackKind.VIDEO || it.kind == FfiTrackKind.AUDIO || it.kind == FfiTrackKind.SUBTITLE
+        }
+        if (selectableCount > 0 && keepIndices.size >= selectableCount) return info.fileSize
         val durSec = (info.durationUs.coerceAtLeast(1_000_000L)) / 1_000_000.0
         var sumTrackBytes = 0L
         for (idx in keepIndices) {
@@ -985,8 +996,9 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             val durUs = if (ext.sourceDurationUs > 0L) ext.sourceDurationUs else fallbackDurUs
             val durSec = (durUs.coerceAtLeast(1_000_000L)) / 1_000_000.0
             total += when {
+                ext.sourceTrackCount == 1 && ext.sourceFileSize > 0L -> ext.sourceFileSize
                 ext.trackInfo.bitrate > 0L -> ((ext.trackInfo.bitrate / 8.0) * durSec).toLong()
-                ext.trackInfo.kind == FfiTrackKind.AUDIO -> (192_000.0 / 8.0 * durSec).toLong()
+                ext.trackInfo.kind == FfiTrackKind.AUDIO -> (320_000.0 / 8.0 * durSec).toLong()
                 else -> 128L * 1024L
             }
         }

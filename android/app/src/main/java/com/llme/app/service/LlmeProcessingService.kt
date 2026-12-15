@@ -243,31 +243,58 @@ class LlmeProcessingService : Service() {
                 )
             )
 
+            var maxReportedPct = 0.0
+            var lastSpeedSampleMs = startMs
+            var lastSpeedSampleBytes = 0L
+            var smoothedSpeedBps = 0.0
+            var lastEtaUpdateMs = 0L
+            var cachedEtaSec: Long? = null
+
             val progressCallback = object : LlmeProgressCallback {
                 override fun onProgress(update: FfiProgressUpdate) {
                     val now = SystemClock.elapsedRealtime()
-                    if (now - lastUiUpdateMs < 100L && update.progressPct < 99.9) return
+                    if (now - lastUiUpdateMs < 33L && update.progressPct < 99.9) return
                     lastUiUpdateMs = now
 
                     val elapsedSec = ((now - startMs).coerceAtLeast(1L)) / 1000.0
                     val written = update.bytesWritten.toLong()
-                    val speed = written / elapsedSec
-                    val pct = update.progressPct.coerceIn(0.0, 100.0)
-                    val etaSec = if (pct > 1.0 && pct < 100.0) {
-                        ((elapsedSec * (100.0 - pct)) / pct).toLong().coerceAtLeast(0L)
-                    } else {
-                        null
+                    val dtSpeedMs = now - lastSpeedSampleMs
+                    if (dtSpeedMs >= 250L) {
+                        val deltaBytes = (written - lastSpeedSampleBytes).coerceAtLeast(0L)
+                        val instantBps = deltaBytes / (dtSpeedMs / 1000.0)
+                        smoothedSpeedBps = if (smoothedSpeedBps <= 0.0) {
+                            instantBps
+                        } else {
+                            (0.35 * instantBps) + (0.65 * smoothedSpeedBps)
+                        }
+                        lastSpeedSampleMs = now
+                        lastSpeedSampleBytes = written
+                    } else if (smoothedSpeedBps <= 0.0) {
+                        smoothedSpeedBps = written / elapsedSec
                     }
 
+                    val pct = update.progressPct.coerceIn(0.0, 100.0).coerceAtLeast(maxReportedPct)
+                    maxReportedPct = pct
+
+                    if (now - lastEtaUpdateMs >= 400L || cachedEtaSec == null) {
+                        cachedEtaSec = if (pct > 1.5 && pct < 100.0) {
+                            ((elapsedSec * (100.0 - pct)) / pct).toLong().coerceAtLeast(1L)
+                        } else {
+                            null
+                        }
+                        lastEtaUpdateMs = now
+                    }
+
+                    val displayTotal = maxOf(config.estimatedOutputBytes, written)
                     ProcessingCoordinator.updateState(
                         ProcessingState.Running(
                             targetFilename = outObj.displayName,
                             displayPath = outObj.displayPath,
                             progressPct = pct,
                             bytesWritten = written,
-                            estimatedTotalBytes = config.estimatedOutputBytes,
-                            speedBytesPerSec = speed,
-                            etaSeconds = etaSec,
+                            estimatedTotalBytes = displayTotal,
+                            speedBytesPerSec = smoothedSpeedBps,
+                            etaSeconds = cachedEtaSec,
                             packetsCopied = update.packetsCopied.toLong()
                         )
                     )

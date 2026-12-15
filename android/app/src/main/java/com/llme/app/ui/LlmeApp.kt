@@ -915,15 +915,21 @@ private fun ScreenHost(
             onRemoveMissingRecent = viewModel::removeRecentEntry,
             onDismissBanner = viewModel::clearBanner
         )
-        AppTab.WORKSPACE -> WorkspaceScreen(
-            isTablet = isTablet,
-            darkTheme = darkTheme,
-            session = ui.activeSession,
-            subTab = ui.workspaceSubTab,
-            hideFolderPath = prefs.hideFolderPathOnExport,
-            remuxPreviewPlan = viewModel.previewRemuxOutputPlan(),
-            remuxCompat = viewModel.evaluateRemuxCompatibility(),
-            onSelectSubTab = viewModel::selectWorkspaceSubTab,
+        AppTab.WORKSPACE -> {
+            val cachedPreviewPlan = remember(ui.activeSession) { viewModel.previewRemuxOutputPlan() }
+            val cachedRemuxCompat = remember(ui.activeSession) { viewModel.evaluateRemuxCompatibility() }
+            WorkspaceScreen(
+                isTablet = isTablet,
+                darkTheme = darkTheme,
+                session = ui.activeSession,
+                subTab = ui.workspaceSubTab,
+                hideFolderPath = prefs.hideFolderPathOnExport,
+                isOpeningFile = ui.isOpeningFile,
+                bannerMessage = ui.bannerMessage,
+                onDismissBanner = viewModel::clearBanner,
+                remuxPreviewPlan = cachedPreviewPlan,
+                remuxCompat = cachedRemuxCompat,
+                onSelectSubTab = viewModel::selectWorkspaceSubTab,
             onSelectTargetContainer = viewModel::selectTargetContainer,
             onExcludeIncompatibleTracks = viewModel::excludeIncompatibleTracks,
             onRestoreAllTracks = viewModel::restoreAllTracks,
@@ -935,7 +941,8 @@ private fun ScreenHost(
             onExtractTrack = viewModel::openExtractSaveDialog,
             onSaveRemux = viewModel::openRemuxSaveDialog,
             onGoHome = { viewModel.selectTab(AppTab.HOME) }
-        )
+            )
+        }
         AppTab.SETTINGS -> {
             val ctx = LocalContext.current
             val hasMediaAccess = remember(prefs.mediaRootTreeUri) {

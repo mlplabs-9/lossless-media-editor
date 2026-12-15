@@ -555,7 +555,22 @@ fn external_muxin_audio_sub_delay_fps_clamp_and_video_import() {
         output_hint: "muxed_out.mkv",
     };
 
-    let stats = mux_fds(&req, None, |_| {}).expect("mux_fds succeeds");
+    let mut last_pct = -1.0f64;
+    let stats = mux_fds(&req, None, |upd| {
+        assert!(
+            upd.progress_pct + 1e-9 >= last_pct,
+            "progress moved backward: {} -> {}",
+            last_pct,
+            upd.progress_pct
+        );
+        last_pct = upd.progress_pct;
+    })
+    .expect("mux_fds succeeds");
+    assert!(
+        (last_pct - 100.0).abs() < 1e-6,
+        "final progress was {}",
+        last_pct
+    );
     assert!(stats.packets_copied > 0);
     drop(f_out);
 

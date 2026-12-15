@@ -1,4 +1,7 @@
 package com.llme.app.ui.components
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.LinearEasing
 
 import android.content.Intent
 import android.net.Uri
@@ -598,10 +601,18 @@ private fun SaveOverlayContent(
                     fontSize = 12.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val targetProgress = (processingState.progressPct / 100.0).toFloat().coerceIn(0f, 1f)
+                val smoothProgress by animateFloatAsState(
+                    targetValue = targetProgress,
+                    animationSpec = tween(durationMillis = 120, easing = LinearEasing),
+                    label = "llme_smooth_progress"
+                )
                 LinearProgressIndicator(
-                    progress = { (processingState.progressPct / 100.0).toFloat().coerceIn(0f, 1f) },
+                    progress = { smoothProgress },
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    gapSize = 0.dp,
+                    drawStopIndicator = {},
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(6.dp)

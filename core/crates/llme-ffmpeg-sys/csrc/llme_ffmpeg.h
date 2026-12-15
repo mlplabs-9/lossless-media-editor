@@ -106,6 +106,43 @@ int32_t llme_remux_fd(
     size_t err_buf_len
 );
 
+
+typedef struct {
+    int32_t stream_index;
+    int64_t delay_ms;
+    double ts_scale;
+    int64_t clamp_duration_us;
+    const char *title;
+    const char *language;
+    int32_t set_default;
+    int32_t set_forced;
+} LlmeExternalTrackSpec;
+
+typedef struct {
+    int32_t fd;
+    const char *filename_hint;
+    const LlmeExternalTrackSpec *tracks;
+    int32_t track_count;
+} LlmeExternalInputSpec;
+
+int32_t llme_mux_fds(
+    int32_t primary_fd,
+    const char *primary_hint,
+    const int32_t *keep_indices,
+    int32_t keep_count,
+    const LlmeExternalInputSpec *ext_inputs,
+    int32_t ext_input_count,
+    int32_t output_fd,
+    const char *output_format,
+    const char *output_hint,
+    const volatile int32_t *cancel_flag,
+    LlmeProgressFn progress_cb,
+    void *user_data,
+    LlmeRemuxStats *out_stats,
+    char *err_buf,
+    size_t err_buf_len
+);
+
 const char *llme_ffmpeg_version(void);
 
 #ifdef __cplusplus

@@ -1,5 +1,8 @@
 use crate::error::LlmeError;
-use crate::model::{CancelToken, MediaInfo, ProgressUpdate, RemuxStats, TrackInfo, TrackKind};
+use crate::model::{
+    CancelToken, ExternalSourceMuxInput, MediaInfo, ProgressUpdate, RemuxStats, TrackInfo,
+    TrackKind,
+};
 use libc::{c_char, c_double, c_void};
 use llme_ffmpeg_sys as sys;
 use std::ffi::{CStr, CString};
@@ -273,4 +276,181 @@ where
         let _ = std::fs::remove_file(output_path);
     }
     res
+}
+
+pub struct MuxRequest<'a> {
+    pub primary_fd: i32,
+    pub primary_hint: &'a str,
+    pub keep_indices: &'a [i32],
+    pub external_inputs: &'a [ExternalSourceMuxInput],
+    pub output_fd: i32,
+    pub output_format: Option<&'a str>,
+    pub output_hint: &'a str,
+}
+
+pub fn mux_fds<F>(
+    req: &MuxRequest<'_>,
+    cancel: Option<&CancelToken>,
+    mut on_progress: F,
+) -> Result<RemuxStats, LlmeError>
+where
+    F: FnMut(ProgressUpdate),
+{
+    let ext_track_total: usize = req.external_inputs.iter().map(|s| s.tracks.len()).sum();
+    if req.keep_indices.is_empty() && ext_track_total == 0 {
+        return Err(LlmeError::InvalidArgument(
+            "At least one track must be selected".to_string(),
+        ));
+    }
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(LlmeError::Cancelled);
+    }
+
+    let c_in_hint = CString::new(req.primary_hint)
+        .map_err(|_| LlmeError::InvalidArgument("Input hint contains null byte".to_string()))?;
+    let c_out_hint = CString::new(req.output_hint)
+        .map_err(|_| LlmeError::InvalidArgument("Output hint contains null byte".to_string()))?;
+    let c_out_fmt = match req.output_format {
+        Some(f) if !f.is_empty() => Some(CString::new(f).map_err(|_| {
+            LlmeError::InvalidArgument("Output format contains null byte".to_string())
+        })?),
+        _ => None,
+    };
+
+    // Keep owned CStrings alive across the FFI call
+    let mut c_ext_hints: Vec<CString> = Vec::with_capacity(req.external_inputs.len());
+    let mut c_ext_strings: Vec<CString> = Vec::new();
+    let mut c_ext_track_vecs: Vec<Vec<sys::LlmeExternalTrackSpec>> =
+        Vec::with_capacity(req.external_inputs.len());
+
+    // Pre-allocate string storage so pointers stay stable
+    for src in req.external_inputs {
+        c_ext_hints.push(CString::new(src.input_hint.as_str()).map_err(|_| {
+            LlmeError::InvalidArgument("External hint contains null byte".to_string())
+        })?);
+        for tr in &src.tracks {
+            if let Some(ref title) = tr.title {
+                if !title.is_empty() {
+                    c_ext_strings.push(CString::new(title.as_str()).map_err(|_| {
+                        LlmeError::InvalidArgument("Track title contains null byte".to_string())
+                    })?);
+                }
+            }
+            if let Some(ref lang) = tr.language {
+                if !lang.is_empty() {
+                    c_ext_strings.push(CString::new(lang.as_str()).map_err(|_| {
+                        LlmeError::InvalidArgument("Track language contains null byte".to_string())
+                    })?);
+                }
+            }
+        }
+    }
+
+    let mut str_cursor = 0usize;
+    for src in req.external_inputs {
+        if src.tracks.is_empty() {
+            return Err(LlmeError::InvalidArgument(
+                "External input must include at least one track".to_string(),
+            ));
+        }
+        let mut tvec = Vec::with_capacity(src.tracks.len());
+        for tr in &src.tracks {
+            let title_ptr = match tr.title {
+                Some(ref t) if !t.is_empty() => {
+                    let p = c_ext_strings[str_cursor].as_ptr();
+                    str_cursor += 1;
+                    p
+                }
+                _ => std::ptr::null(),
+            };
+            let lang_ptr = match tr.language {
+                Some(ref l) if !l.is_empty() => {
+                    let p = c_ext_strings[str_cursor].as_ptr();
+                    str_cursor += 1;
+                    p
+                }
+                _ => std::ptr::null(),
+            };
+            let set_default = match tr.set_default {
+                Some(true) => 1,
+                Some(false) => 0,
+                None => -1,
+            };
+            let set_forced = match tr.set_forced {
+                Some(true) => 1,
+                Some(false) => 0,
+                None => -1,
+            };
+            tvec.push(sys::LlmeExternalTrackSpec {
+                stream_index: tr.stream_index,
+                delay_ms: tr.delay_ms,
+                ts_scale: if tr.ts_scale > 0.0 { tr.ts_scale } else { 1.0 },
+                clamp_duration_us: tr.clamp_duration_us.max(0),
+                title: title_ptr,
+                language: lang_ptr,
+                set_default,
+                set_forced,
+            });
+        }
+        c_ext_track_vecs.push(tvec);
+    }
+
+    let c_ext_inputs: Vec<sys::LlmeExternalInputSpec> = req
+        .external_inputs
+        .iter()
+        .enumerate()
+        .map(|(i, src)| sys::LlmeExternalInputSpec {
+            fd: src.input_fd,
+            filename_hint: c_ext_hints[i].as_ptr(),
+            tracks: c_ext_track_vecs[i].as_ptr(),
+            track_count: c_ext_track_vecs[i].len() as i32,
+        })
+        .collect();
+
+    let mut trampoline = ProgressTrampoline {
+        cb: &mut on_progress,
+    };
+    let mut stats = sys::LlmeRemuxStats::default();
+    let mut err_buf = [0 as c_char; 512];
+    let cancel_ptr = cancel.map_or(std::ptr::null(), CancelToken::as_ptr);
+
+    let keep_ptr = if req.keep_indices.is_empty() {
+        std::ptr::null()
+    } else {
+        req.keep_indices.as_ptr()
+    };
+    let ext_ptr = if c_ext_inputs.is_empty() {
+        std::ptr::null()
+    } else {
+        c_ext_inputs.as_ptr()
+    };
+
+    // SAFETY: All owned CStrings, track specs, and input slices live until after llme_mux_fds returns.
+    let rc = unsafe {
+        sys::llme_mux_fds(
+            req.primary_fd,
+            c_in_hint.as_ptr(),
+            keep_ptr,
+            req.keep_indices.len() as i32,
+            ext_ptr,
+            c_ext_inputs.len() as i32,
+            req.output_fd,
+            c_out_fmt.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            c_out_hint.as_ptr(),
+            cancel_ptr,
+            Some(progress_callback),
+            (&mut trampoline as *mut ProgressTrampoline<'_>).cast::<c_void>(),
+            &mut stats,
+            err_buf.as_mut_ptr(),
+            err_buf.len(),
+        )
+    };
+
+    if rc != sys::LLME_OK {
+        return Err(map_rc(rc, c_buf_to_string(&err_buf)));
+    }
+    Ok(RemuxStats {
+        bytes_written: stats.bytes_written,
+        packets_copied: stats.packets_copied,
+    })
 }

@@ -20,8 +20,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -41,6 +43,8 @@ import androidx.compose.ui.unit.sp
 import com.llme.app.LlmeNative
 import com.llme.app.R
 import com.llme.app.ui.ActiveMediaSession
+import com.llme.app.ui.ExternalTrackItem
+import com.llme.app.ui.components.formatShortDurUs
 import com.llme.app.ui.theme.CategoryColors
 import com.llme.bridge.FfiContainerCompatStatus
 import com.llme.bridge.FfiContainerOption
@@ -49,6 +53,7 @@ import com.llme.bridge.FfiOutputPlan
 import com.llme.bridge.FfiRemuxCompatibility
 import com.llme.bridge.FfiTrackInfo
 import com.llme.bridge.FfiTrackKind
+import kotlin.math.abs
 
 @Composable
 fun WorkspaceScreen(
@@ -63,6 +68,9 @@ fun WorkspaceScreen(
     onSelectTargetContainer: (String?) -> Unit,
     onExcludeIncompatibleTracks: () -> Unit,
     onRestoreAllTracks: () -> Unit,
+    onAddExternalTrack: () -> Unit,
+    onEditExternalTrack: (String) -> Unit,
+    onRemoveExternalTrack: (String) -> Unit,
     onToggleHideFolderPath: (Boolean) -> Unit,
     onToggleTrack: (Int) -> Unit,
     onExtractTrack: (FfiTrackInfo) -> Unit,
@@ -160,8 +168,11 @@ fun WorkspaceScreen(
                 it.kind == FfiTrackKind.SUBTITLE
         }
     }
-    val keptCount = selectableTracks.count { it.streamIndex in session.selectedTrackIndices }
-    val allKept = selectableTracks.isNotEmpty() && keptCount == selectableTracks.size
+    val keptPrimaryCount = selectableTracks.count { it.streamIndex in session.selectedTrackIndices }
+    val extCount = session.externalTracks.size
+    val totalKept = keptPrimaryCount + extCount
+    val allOriginalKept = selectableTracks.isNotEmpty() && keptPrimaryCount == selectableTracks.size
+    val allUnchanged = allOriginalKept && extCount == 0
 
     val sourceExt = remember(info) {
         info.fileName.substringAfterLast('.', "")
@@ -173,8 +184,21 @@ fun WorkspaceScreen(
         ?: sourceExt.ifBlank { "mkv" }
     val isSameAsSource = remuxCompat?.isSameAsSource
         ?: (sourceExt.isNotBlank() && effExt.equals(sourceExt, ignoreCase = true))
-    val incompatibleSet = remember(remuxCompat) {
+    val incompatiblePrimarySet = remember(remuxCompat) {
         remuxCompat?.incompatibleIndices?.toSet().orEmpty()
+    }
+    val incompatibleExtPosSet = remember(remuxCompat) {
+        remuxCompat?.incompatibleExternalPositions?.map { it.toInt() }?.toSet().orEmpty()
+    }
+    val totalIncompatCount = incompatiblePrimarySet.size + incompatibleExtPosSet.size
+    val hasVideoSelected = selectableTracks.any {
+        it.kind == FfiTrackKind.VIDEO && it.streamIndex in session.selectedTrackIndices
+    }
+    val fallbackContainer = if (hasVideoSelected) "mkv" else "mka"
+    val videoFps = remember(info, session.selectedTrackIndices) {
+        info.tracks.firstOrNull { it.kind == FfiTrackKind.VIDEO && it.streamIndex in session.selectedTrackIndices }?.fps
+            ?: info.tracks.firstOrNull { it.kind == FfiTrackKind.VIDEO }?.fps
+            ?: 0.0
     }
     val hasFloatingBar = subTab == 1 || subTab == 2
 
@@ -199,12 +223,12 @@ fun WorkspaceScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                // 1. Top File Summary Card
                 item {
                     WorkspaceSummaryCard(
                         isTablet = isTablet,
                         darkTheme = darkTheme,
                         info = info,
+                        externalTracks = session.externalTracks,
                         onCopyReport = { copyTextToClipboard(context, "MediaInfo", reportText) },
                         onShareReport = {
                             val send = Intent(Intent.ACTION_SEND).apply {
@@ -217,7 +241,6 @@ fun WorkspaceScreen(
                     )
                 }
 
-                // 2. Segmented Pill Sub-Tabs (MediaInfo | Track Manager | Remux)
                 item {
                     WorkspaceSubTabs(
                         isTablet = isTablet,
@@ -226,7 +249,6 @@ fun WorkspaceScreen(
                     )
                 }
 
-                // 3. Active Tab Content
                 when (subTab) {
                     0 -> {
                         val cards = buildMediaInfoCards(
@@ -251,16 +273,14 @@ fun WorkspaceScreen(
                     }
 
                     1 -> {
-                        // Compact synced Output Container (Remux) bar inside Track Manager
                         if (remuxCompat != null) {
                             item(key = "tm_remux_strip") {
                                 TrackManagerRemuxStrip(
                                     darkTheme = darkTheme,
                                     sourceExt = sourceExt,
                                     selectedTarget = session.targetContainer,
-                                    hasVideoKept = selectableTracks.any {
-                                        it.kind == FfiTrackKind.VIDEO && it.streamIndex in session.selectedTrackIndices
-                                    },
+                                    hasVideoKept = hasVideoSelected,
+                                    fallbackContainer = fallbackContainer,
                                     compat = remuxCompat,
                                     onSelectTarget = onSelectTargetContainer,
                                     onExcludeIncompatible = onExcludeIncompatibleTracks
@@ -268,7 +288,11 @@ fun WorkspaceScreen(
                             }
                         }
 
-                        if (allKept && isSameAsSource) {
+                        item(key = "tm_add_ext") {
+                            ExternalTrackAddBar(onAddExternalTrack = onAddExternalTrack)
+                        }
+
+                        if (allUnchanged && isSameAsSource) {
                             item(key = "no_change_warn") {
                                 val warnBg = if (darkTheme) CategoryColors.WarnDarkBg else CategoryColors.WarnLightBg
                                 val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
@@ -307,19 +331,29 @@ fun WorkspaceScreen(
                         )
 
                         groups.forEach { (kind, labelRes, dotColor) ->
-                            val groupTracks = selectableTracks.filter { it.kind == kind }
-                            if (groupTracks.isNotEmpty()) {
+                            val groupPrimary = selectableTracks.filter { it.kind == kind }
+                            val groupExternal = session.externalTracks
+                                .mapIndexed { idx, item -> idx to item }
+                                .filter { (_, item) -> item.trackInfo.kind == kind }
+
+                            if (groupPrimary.isNotEmpty() || groupExternal.isNotEmpty()) {
                                 item(key = "tg_${kind.name}") {
                                     TrackGroupCard(
                                         title = stringResource(labelRes),
                                         dotColor = dotColor,
                                         darkTheme = darkTheme,
                                         effExt = effExt,
-                                        tracks = groupTracks,
+                                        primaryDurationUs = info.durationUs,
+                                        videoFps = videoFps,
+                                        tracks = groupPrimary,
+                                        externalTracks = groupExternal,
                                         selectedIndices = session.selectedTrackIndices,
-                                        incompatibleIndices = incompatibleSet,
+                                        incompatiblePrimaryIndices = incompatiblePrimarySet,
+                                        incompatibleExtPositions = incompatibleExtPosSet,
                                         onToggleTrack = onToggleTrack,
-                                        onExtractTrack = onExtractTrack
+                                        onExtractTrack = onExtractTrack,
+                                        onEditExternalTrack = onEditExternalTrack,
+                                        onRemoveExternalTrack = onRemoveExternalTrack
                                     )
                                 }
                             }
@@ -327,14 +361,14 @@ fun WorkspaceScreen(
                     }
 
                     else -> {
-                        // Dedicated Remux Tab (Target container cards + Stream compatibility matrix)
                         if (remuxCompat != null) {
                             item(key = "remux_hero") {
                                 RemuxTargetHeroCard(
                                     isTablet = isTablet,
                                     darkTheme = darkTheme,
                                     sourceExt = sourceExt,
-                                    allKept = allKept,
+                                    allUnchanged = allUnchanged,
+                                    fallbackContainer = fallbackContainer,
                                     compat = remuxCompat,
                                     onSelectTarget = onSelectTargetContainer,
                                     onExcludeIncompatible = onExcludeIncompatibleTracks,
@@ -345,9 +379,10 @@ fun WorkspaceScreen(
                                 StreamCompatibilityMatrixCard(
                                     darkTheme = darkTheme,
                                     tracks = selectableTracks,
+                                    externalTracks = session.externalTracks,
                                     selectedIndices = session.selectedTrackIndices,
                                     compat = remuxCompat,
-                                    anyExcluded = !allKept,
+                                    anyOriginalExcluded = !allOriginalKept,
                                     onRestoreAll = onRestoreAllTracks,
                                     onOpenTrackManager = { onSelectSubTab(1) }
                                 )
@@ -358,29 +393,40 @@ fun WorkspaceScreen(
             }
         }
 
-        // 4. Floating Pill Save Action Bar (Track Manager & Remux Tabs)
         if (hasFloatingBar) {
-            val incompatCount = incompatibleSet.size
             val isRemuxTab = subTab == 2
-            val needsNewContainer = isRemuxTab && isSameAsSource && allKept
-            val canSave = keptCount > 0 && incompatCount == 0 && !needsNewContainer
+            val needsNewContainer = isRemuxTab && isSameAsSource && allUnchanged
+            val canSave = totalKept > 0 && totalIncompatCount == 0 && !needsNewContainer
             val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
 
             val summaryText = when {
-                keptCount == 0 -> stringResource(R.string.select_at_least_one)
-                incompatCount > 0 -> stringResource(
+                totalKept == 0 -> stringResource(R.string.select_at_least_one)
+                totalIncompatCount > 0 -> stringResource(
                     R.string.remux_bar_blocked_fmt,
-                    incompatCount,
+                    totalIncompatCount,
                     effExt.uppercase()
                 )
                 needsNewContainer -> stringResource(R.string.remux_bar_pick)
+                !isSameAsSource && sourceExt.isNotBlank() && extCount > 0 -> stringResource(
+                    R.string.ext_remux_bar_summary_fmt,
+                    sourceExt.uppercase(),
+                    effExt.uppercase(),
+                    totalKept,
+                    extCount
+                )
                 !isSameAsSource && sourceExt.isNotBlank() ->
-                    "${sourceExt.uppercase()} → ${effExt.uppercase()} · $keptCount/${selectableTracks.size}"
-                else -> "$keptCount / ${selectableTracks.size} · ${effExt.uppercase()}"
+                    "${sourceExt.uppercase()} → ${effExt.uppercase()} · $totalKept/${selectableTracks.size}"
+                extCount > 0 -> stringResource(
+                    R.string.ext_bar_summary_fmt,
+                    totalKept,
+                    extCount,
+                    effExt.uppercase()
+                )
+                else -> "$keptPrimaryCount / ${selectableTracks.size} · ${effExt.uppercase()}"
             }
 
             val summaryColor = when {
-                incompatCount > 0 -> warnFg
+                totalIncompatCount > 0 -> warnFg
                 canSave -> MaterialTheme.colorScheme.onSurface
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
@@ -426,7 +472,7 @@ fun WorkspaceScreen(
                         Text(
                             text = summaryText,
                             fontSize = 13.sp,
-                            fontWeight = if (canSave || incompatCount > 0) FontWeight.Medium else FontWeight.Normal,
+                            fontWeight = if (canSave || totalIncompatCount > 0) FontWeight.Medium else FontWeight.Normal,
                             color = summaryColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -450,6 +496,57 @@ fun WorkspaceScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExternalTrackAddBar(
+    onAddExternalTrack: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.add_ext_title),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.add_ext_sub),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Button(
+                onClick = onAddExternalTrack,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier.height(34.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.add_ext_btn),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
             }
         }
     }
@@ -480,6 +577,7 @@ private fun TrackManagerRemuxStrip(
     sourceExt: String,
     selectedTarget: String?,
     hasVideoKept: Boolean,
+    fallbackContainer: String,
     compat: FfiRemuxCompatibility,
     onSelectTarget: (String?) -> Unit,
     onExcludeIncompatible: () -> Unit
@@ -489,6 +587,7 @@ private fun TrackManagerRemuxStrip(
     } else {
         stringResource(R.string.auto_optimal_label)
     }
+    val totalIncompat = compat.incompatibleIndices.size + compat.incompatibleExternalPositions.size
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -544,11 +643,13 @@ private fun TrackManagerRemuxStrip(
                     }
             }
 
-            if (compat.incompatibleIndices.isNotEmpty()) {
+            if (totalIncompat > 0) {
                 CompatStatusBanner(
                     darkTheme = darkTheme,
                     compat = compat,
+                    fallbackContainer = fallbackContainer,
                     showTrackManagerLink = false,
+                    onSwitchToUniversal = { onSelectTarget(fallbackContainer) },
                     onExcludeIncompatible = onExcludeIncompatible,
                     onOpenTrackManager = {}
                 )
@@ -598,15 +699,20 @@ private fun FormatChoicePill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompatStatusBanner(
     darkTheme: Boolean,
     compat: FfiRemuxCompatibility,
+    fallbackContainer: String,
     showTrackManagerLink: Boolean,
+    onSwitchToUniversal: () -> Unit,
     onExcludeIncompatible: () -> Unit,
     onOpenTrackManager: () -> Unit
 ) {
     val isBlocked = compat.status == FfiContainerCompatStatus.BLOCKED
+    val totalIncompat = compat.incompatibleIndices.size + compat.incompatibleExternalPositions.size
+    val canSwitchUniversal = !compat.effectiveContainer.equals(fallbackContainer, ignoreCase = true)
     val warnBg = if (darkTheme) CategoryColors.WarnDarkBg else CategoryColors.WarnLightBg
     val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
     val bg = if (isBlocked) MaterialTheme.colorScheme.errorContainer else warnBg
@@ -627,7 +733,7 @@ private fun CompatStatusBanner(
                 } else {
                     stringResource(
                         R.string.incompat_banner_fmt,
-                        compat.incompatibleIndices.size,
+                        totalIncompat,
                         compat.effectiveContainer.uppercase()
                     )
                 },
@@ -635,26 +741,56 @@ private fun CompatStatusBanner(
                 lineHeight = 18.sp,
                 color = fg
             )
-            if (!isBlocked) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (canSwitchUniversal) {
                     Button(
-                        onClick = onExcludeIncompatible,
+                        onClick = onSwitchToUniversal,
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
                         modifier = Modifier.height(32.dp)
                     ) {
                         Text(
-                            text = stringResource(
-                                R.string.exclude_incompat_fmt,
-                                compat.incompatibleIndices.size
-                            ),
+                            text = stringResource(R.string.switch_container_fmt, fallbackContainer.uppercase()),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1
                         )
+                    }
+                }
+                if (!isBlocked) {
+                    if (canSwitchUniversal) {
+                        OutlinedButton(
+                            onClick = onExcludeIncompatible,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.exclude_incompat_fmt, totalIncompat),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = onExcludeIncompatible,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.exclude_incompat_fmt, totalIncompat),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
                     }
                     if (showTrackManagerLink) {
                         OutlinedButton(
@@ -684,7 +820,8 @@ private fun RemuxTargetHeroCard(
     isTablet: Boolean,
     darkTheme: Boolean,
     sourceExt: String,
-    allKept: Boolean,
+    allUnchanged: Boolean,
+    fallbackContainer: String,
     compat: FfiRemuxCompatibility,
     onSelectTarget: (String?) -> Unit,
     onExcludeIncompatible: () -> Unit,
@@ -693,6 +830,7 @@ private fun RemuxTargetHeroCard(
     val okBg = if (darkTheme) CategoryColors.SuccessDarkBg else CategoryColors.SuccessLightBg
     val okFg = if (darkTheme) CategoryColors.SuccessDarkFg else CategoryColors.SuccessLightFg
     val isAudioOnly = compat.options.none { it.containerId == "mkv" }
+    val totalIncompat = compat.incompatibleIndices.size + compat.incompatibleExternalPositions.size
     val cols = if (isTablet && compat.options.size >= 4) 4 else if (isTablet) compat.options.size.coerceAtLeast(2) else 2
     val rows = compat.options.chunked(cols)
 
@@ -801,7 +939,7 @@ private fun RemuxTargetHeroCard(
             }
 
             when {
-                compat.isSameAsSource && allKept -> {
+                compat.isSameAsSource && allUnchanged -> {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.background,
@@ -817,11 +955,13 @@ private fun RemuxTargetHeroCard(
                         )
                     }
                 }
-                compat.incompatibleIndices.isNotEmpty() -> {
+                totalIncompat > 0 -> {
                     CompatStatusBanner(
                         darkTheme = darkTheme,
                         compat = compat,
+                        fallbackContainer = fallbackContainer,
                         showTrackManagerLink = true,
+                        onSwitchToUniversal = { onSelectTarget(fallbackContainer) },
                         onExcludeIncompatible = onExcludeIncompatible,
                         onOpenTrackManager = onOpenTrackManager
                     )
@@ -859,11 +999,12 @@ private fun ContainerOptionCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val totalOptionIncompat = option.incompatibleIndices.size + option.incompatibleExternalPositions.size
     val statusText = when (option.status) {
         FfiContainerCompatStatus.COMPATIBLE -> stringResource(R.string.compat_ok)
         FfiContainerCompatStatus.PARTIAL -> stringResource(
             R.string.compat_partial_fmt,
-            option.incompatibleIndices.size
+            totalOptionIncompat
         )
         FfiContainerCompatStatus.BLOCKED -> stringResource(R.string.compat_blocked)
     }
@@ -931,9 +1072,10 @@ private fun ContainerOptionCard(
 private fun StreamCompatibilityMatrixCard(
     darkTheme: Boolean,
     tracks: List<FfiTrackInfo>,
+    externalTracks: List<ExternalTrackItem>,
     selectedIndices: Set<Int>,
     compat: FfiRemuxCompatibility,
-    anyExcluded: Boolean,
+    anyOriginalExcluded: Boolean,
     onRestoreAll: () -> Unit,
     onOpenTrackManager: () -> Unit
 ) {
@@ -941,7 +1083,8 @@ private fun StreamCompatibilityMatrixCard(
     val okFg = if (darkTheme) CategoryColors.SuccessDarkFg else CategoryColors.SuccessLightFg
     val warnBg = if (darkTheme) CategoryColors.WarnDarkBg else CategoryColors.WarnLightBg
     val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
-    val incompatSet = remember(compat) { compat.incompatibleIndices.toSet() }
+    val incompatPrimarySet = remember(compat) { compat.incompatibleIndices.toSet() }
+    val incompatExtSet = remember(compat) { compat.incompatibleExternalPositions.map { it.toInt() }.toSet() }
     val effUpper = compat.effectiveContainer.uppercase()
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -962,7 +1105,7 @@ private fun StreamCompatibilityMatrixCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (anyExcluded) {
+                if (anyOriginalExcluded) {
                     Surface(
                         onClick = onRestoreAll,
                         shape = CircleShape,
@@ -1006,9 +1149,10 @@ private fun StreamCompatibilityMatrixCard(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                val totalRows = tracks.size + externalTracks.size
                 tracks.forEachIndexed { idx, track ->
                     val kept = track.streamIndex in selectedIndices
-                    val isIncompat = kept && track.streamIndex in incompatSet
+                    val isIncompat = kept && track.streamIndex in incompatPrimarySet
                     val dotColor = when (track.kind) {
                         FfiTrackKind.VIDEO -> if (darkTheme) CategoryColors.VideoDarkFg else CategoryColors.VideoLightFg
                         FfiTrackKind.AUDIO -> if (darkTheme) CategoryColors.AudioDarkFg else CategoryColors.AudioLightFg
@@ -1031,76 +1175,156 @@ private fun StreamCompatibilityMatrixCard(
                         buildTrackDetailLine(track).takeIf { it.isNotBlank() }
                     ).joinToString(" · ")
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 58.dp)
-                            .alpha(if (kept) 1f else 0.45f)
-                            .padding(horizontal = 16.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(dotColor)
-                                )
-                                Text(
-                                    text = displayTitle,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Text(
-                                text = subLine,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                    MatrixStreamRow(
+                        title = displayTitle,
+                        subLine = subLine,
+                        dotColor = dotColor,
+                        isExternal = false,
+                        kept = kept,
+                        isIncompat = isIncompat,
+                        isFatalVideo = isIncompat && compat.status == FfiContainerCompatStatus.BLOCKED && track.kind == FfiTrackKind.VIDEO,
+                        effUpper = effUpper,
+                        okBg = okBg,
+                        okFg = okFg,
+                        warnBg = warnBg,
+                        warnFg = warnFg
+                    )
 
-                        when {
-                            !kept -> {
-                                TrackMiniTag(stringResource(R.string.compat_excluded))
-                            }
-                            !isIncompat -> {
-                                StatusBadgePill(
-                                    text = "${stringResource(R.string.compat_ok)} ✓",
-                                    bg = okBg,
-                                    fg = okFg
-                                )
-                            }
-                            else -> {
-                                val isFatalVideo = compat.status == FfiContainerCompatStatus.BLOCKED &&
-                                    track.kind == FfiTrackKind.VIDEO
-                                StatusBadgePill(
-                                    text = stringResource(R.string.incompat_tag_fmt, effUpper),
-                                    bg = if (isFatalVideo) MaterialTheme.colorScheme.errorContainer else warnBg,
-                                    fg = if (isFatalVideo) MaterialTheme.colorScheme.onErrorContainer else warnFg
-                                )
-                            }
-                        }
+                    if (idx < totalRows - 1) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
+                }
 
-                    if (idx < tracks.lastIndex) {
+                externalTracks.forEachIndexed { extIdx, ext ->
+                    val isIncompat = extIdx in incompatExtSet
+                    val dotColor = when (ext.trackInfo.kind) {
+                        FfiTrackKind.VIDEO -> if (darkTheme) CategoryColors.VideoDarkFg else CategoryColors.VideoLightFg
+                        FfiTrackKind.AUDIO -> if (darkTheme) CategoryColors.AudioDarkFg else CategoryColors.AudioLightFg
+                        else -> if (darkTheme) CategoryColors.SubDarkFg else CategoryColors.SubLightFg
+                    }
+                    val langPart = ext.language
+                        .takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }
+                        ?.uppercase()
+                    val subLine = listOfNotNull(
+                        ext.trackInfo.codecName.uppercase(),
+                        langPart,
+                        ext.sourceFileName
+                    ).joinToString(" · ")
+
+                    MatrixStreamRow(
+                        title = ext.title,
+                        subLine = subLine,
+                        dotColor = dotColor,
+                        isExternal = true,
+                        kept = true,
+                        isIncompat = isIncompat,
+                        isFatalVideo = false,
+                        effUpper = effUpper,
+                        okBg = okBg,
+                        okFg = okFg,
+                        warnBg = warnBg,
+                        warnFg = warnFg
+                    )
+
+                    if (tracks.size + extIdx < totalRows - 1) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MatrixStreamRow(
+    title: String,
+    subLine: String,
+    dotColor: Color,
+    isExternal: Boolean,
+    kept: Boolean,
+    isIncompat: Boolean,
+    isFatalVideo: Boolean,
+    effUpper: String,
+    okBg: Color,
+    okFg: Color,
+    warnBg: Color,
+    warnFg: Color
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 58.dp)
+            .alpha(if (kept) 1f else 0.45f)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+                Text(
+                    text = title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (isExternal) {
+                    ExternalSolidBadge()
+                }
+            }
+            Text(
+                text = subLine,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        when {
+            !kept -> TrackMiniTag(stringResource(R.string.compat_excluded))
+            !isIncompat -> StatusBadgePill(
+                text = "${stringResource(R.string.compat_ok)} ✓",
+                bg = okBg,
+                fg = okFg
+            )
+            else -> StatusBadgePill(
+                text = stringResource(R.string.incompat_tag_fmt, effUpper),
+                bg = if (isFatalVideo) MaterialTheme.colorScheme.errorContainer else warnBg,
+                fg = if (isFatalVideo) MaterialTheme.colorScheme.onErrorContainer else warnFg
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExternalSolidBadge() {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary
+    ) {
+        Text(
+            text = stringResource(R.string.ext_badge),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+        )
     }
 }
 
@@ -1127,13 +1351,16 @@ private fun WorkspaceSummaryCard(
     isTablet: Boolean,
     darkTheme: Boolean,
     info: FfiMediaInfo,
+    externalTracks: List<ExternalTrackItem>,
     onCopyReport: () -> Unit,
     onShareReport: () -> Unit
 ) {
     val context = LocalContext.current
     val vCount = info.tracks.count { it.kind == FfiTrackKind.VIDEO }
-    val aCount = info.tracks.count { it.kind == FfiTrackKind.AUDIO }
-    val sCount = info.tracks.count { it.kind == FfiTrackKind.SUBTITLE }
+    val aCount = info.tracks.count { it.kind == FfiTrackKind.AUDIO } +
+        externalTracks.count { it.trackInfo.kind == FfiTrackKind.AUDIO }
+    val sCount = info.tracks.count { it.kind == FfiTrackKind.SUBTITLE } +
+        externalTracks.count { it.trackInfo.kind == FfiTrackKind.SUBTITLE }
     val vDot = if (darkTheme) CategoryColors.VideoDarkFg else CategoryColors.VideoLightFg
     val aDot = if (darkTheme) CategoryColors.AudioDarkFg else CategoryColors.AudioLightFg
     val sDot = if (darkTheme) CategoryColors.SubDarkFg else CategoryColors.SubLightFg
@@ -1510,14 +1737,21 @@ private fun TrackGroupCard(
     dotColor: Color,
     darkTheme: Boolean,
     effExt: String,
+    primaryDurationUs: Long,
+    videoFps: Double,
     tracks: List<FfiTrackInfo>,
+    externalTracks: List<Pair<Int, ExternalTrackItem>>,
     selectedIndices: Set<Int>,
-    incompatibleIndices: Set<Int>,
+    incompatiblePrimaryIndices: Set<Int>,
+    incompatibleExtPositions: Set<Int>,
     onToggleTrack: (Int) -> Unit,
-    onExtractTrack: (FfiTrackInfo) -> Unit
+    onExtractTrack: (FfiTrackInfo) -> Unit,
+    onEditExternalTrack: (String) -> Unit,
+    onRemoveExternalTrack: (String) -> Unit
 ) {
     val warnBg = if (darkTheme) CategoryColors.WarnDarkBg else CategoryColors.WarnLightBg
     val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
+    val totalItems = tracks.size + externalTracks.size
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -1548,7 +1782,7 @@ private fun TrackGroupCard(
             Column(modifier = Modifier.fillMaxWidth()) {
                 tracks.forEachIndexed { idx, track ->
                     val kept = track.streamIndex in selectedIndices
-                    val isIncompat = kept && track.streamIndex in incompatibleIndices
+                    val isIncompat = kept && track.streamIndex in incompatiblePrimaryIndices
                     val displayTitle = track.title.ifBlank {
                         when (track.kind) {
                             FfiTrackKind.VIDEO -> "Video #${track.streamIndex}"
@@ -1656,7 +1890,155 @@ private fun TrackGroupCard(
                         }
                     }
 
-                    if (idx < tracks.lastIndex) {
+                    if (idx < totalItems - 1) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+
+                externalTracks.forEachIndexed { localIdx, (globalExtIdx, ext) ->
+                    val isIncompat = globalExtIdx in incompatibleExtPositions
+                    val diffUs = if (primaryDurationUs > 0L && ext.sourceDurationUs > 0L) {
+                        ext.sourceDurationUs - primaryDurationUs
+                    } else {
+                        0L
+                    }
+                    val hasMismatch = abs(diffUs) > 5_000_000L
+                    val vFpsFmt = if (videoFps > 0.0) "%.3f".format(videoFps).trimEnd('0').trimEnd('.') else ""
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 72.dp)
+                            .clickable { onEditExternalTrack(ext.uid) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = ext.title,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                ExternalSolidBadge()
+                                TrackMiniTag(ext.trackInfo.codecName.uppercase())
+                                if (ext.language.isNotBlank() && !ext.language.equals("und", ignoreCase = true)) {
+                                    TrackMiniTag(ext.language.uppercase())
+                                }
+                                if (ext.isDefault) TrackMiniTag("Default")
+                                if (ext.isForced) TrackMiniTag("Forced")
+                                if (ext.delayMs != 0L) {
+                                    val prefix = if (ext.delayMs > 0L) "+" else ""
+                                    TrackMiniTag("${prefix}${ext.delayMs} ms")
+                                }
+                                if (ext.isTextSubtitle && ext.fpsFrom != "match" && vFpsFmt.isNotEmpty()) {
+                                    TrackMiniTag("${ext.fpsFrom}→$vFpsFmt fps")
+                                }
+                                if (ext.clampToVideo) {
+                                    TrackMiniTag("Clamp")
+                                }
+                                if (isIncompat) {
+                                    StatusBadgePill(
+                                        text = stringResource(R.string.incompat_tag_fmt, effExt.uppercase()),
+                                        bg = warnBg,
+                                        fg = warnFg
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = ext.sourceFileName,
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (hasMismatch) {
+                                    val sign = if (diffUs > 0L) "+" else "-"
+                                    Text(
+                                        text = "· ${stringResource(R.string.dur_mismatch_short_fmt, "$sign${formatShortDurUs(abs(diffUs))}")}",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = warnFg,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { onEditExternalTrack(ext.uid) },
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(R.string.sync_edit_btn),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                            Surface(
+                                onClick = { onRemoveExternalTrack(ext.uid) },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.background,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.remove_ext_cd),
+                                        modifier = Modifier.size(15.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (tracks.size + localIdx < totalItems - 1) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }

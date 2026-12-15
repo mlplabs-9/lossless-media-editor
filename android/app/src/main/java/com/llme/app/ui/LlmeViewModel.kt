@@ -11,9 +11,13 @@ import com.llme.app.data.DiagnosticLogger
 import com.llme.app.data.LlmePreferences
 import com.llme.app.data.PreferencesStore
 import com.llme.app.data.RecentFileEntry
+import com.llme.app.R
+import com.llme.app.service.ExternalSourceJobInput
+import com.llme.app.service.ExternalTrackJobSpec
 import com.llme.app.service.ProcessingCoordinator
-import com.llme.app.service.ProcessingState
 import com.llme.app.service.ProcessingJobConfig
+import com.llme.app.service.ProcessingState
+import java.util.UUID
 import com.llme.app.storage.SaveDestination
 import com.llme.app.storage.SaveLocationMode
 import com.llme.app.storage.StorageManager
@@ -43,10 +47,53 @@ enum class AppTab {
     SETTINGS
 }
 
+data class ExternalTrackItem(
+    val uid: String,
+    val sourceUri: Uri,
+    val sourceFileName: String,
+    val sourceDurationUs: Long,
+    val trackInfo: FfiTrackInfo,
+    val title: String,
+    val language: String,
+    val isDefault: Boolean,
+    val isForced: Boolean,
+    val delayMs: Long = 0L,
+    val fpsFrom: String = "match",
+    val clampToVideo: Boolean = false
+) {
+    val isTextSubtitle: Boolean
+        get() = trackInfo.kind == FfiTrackKind.SUBTITLE && !trackInfo.isBitmapSubtitle
+
+    fun toFfiTrackInfo(): FfiTrackInfo = trackInfo.copy(
+        title = title,
+        language = language,
+        isDefault = isDefault,
+        isForced = isForced
+    )
+
+    fun computeTsScale(videoFps: Double): Double {
+        if (!isTextSubtitle || fpsFrom == "match" || videoFps <= 0.0) return 1.0
+        val srcFps = fpsFrom.toDoubleOrNull() ?: return 1.0
+        if (srcFps <= 0.0) return 1.0
+        return srcFps / videoFps
+    }
+
+    fun hasSyncAdjustment(): Boolean =
+        delayMs != 0L || fpsFrom != "match" || clampToVideo
+}
+
+data class PendingExternalImport(
+    val uri: Uri,
+    val fileName: String,
+    val info: FfiMediaInfo,
+    val selectedStreamIndices: Set<Int>
+)
+
 data class ActiveMediaSession(
     val uri: Uri,
     val info: FfiMediaInfo,
     val selectedTrackIndices: Set<Int>,
+    val externalTracks: List<ExternalTrackItem> = emptyList(),
     val targetContainer: String? = null
 )
 
@@ -54,6 +101,8 @@ data class SaveSheetState(
     val isSingleExtract: Boolean,
     val isContainerRemux: Boolean = false,
     val sourceExtension: String = "",
+    val externalAddedCount: Int = 0,
+    val externalSyncedCount: Int = 0,
     val keepIndices: List<Int>,
     val basePlan: FfiOutputPlan,
     val editableBaseName: String,
@@ -104,6 +153,8 @@ data class UiState(
     val bannerMessage: String? = null,
     val missingRecentUri: String? = null,
     val activeSession: ActiveMediaSession? = null,
+    val pendingExternalImport: PendingExternalImport? = null,
+    val editingExternalTrack: ExternalTrackItem? = null,
     val saveSheet: SaveSheetState? = null
 )
 
@@ -246,16 +297,197 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun handlePickedExternalUri(uri: Uri) {
+        if (_uiState.value.activeSession == null) return
+        StorageManager.tryTakePersistableReadPermission(appContext, uri)
+        _uiState.update { it.copy(isOpeningFile = true, bannerMessage = null) }
+
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val displayName = StorageManager.queryDisplayName(appContext, uri)
+                    val pfd = appContext.contentResolver.openFileDescriptor(uri, "r")
+                        ?: error("Cannot open selected external file")
+                    val info = pfd.use { fdObj ->
+                        LlmeNative.inspectFd(fdObj.fd, displayName)
+                    }
+                    displayName to info
+                }
+            }
+
+            result.onSuccess { (displayName, extInfo) ->
+                val importable = extInfo.tracks.filter {
+                    it.kind == FfiTrackKind.AUDIO || it.kind == FfiTrackKind.SUBTITLE
+                }
+                if (importable.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isOpeningFile = false,
+                            bannerMessage = appContext.getString(R.string.no_importable_tracks_toast)
+                        )
+                    }
+                    return@onSuccess
+                }
+
+                val hasVideo = extInfo.tracks.any { it.kind == FfiTrackKind.VIDEO }
+                if (!hasVideo && importable.size == 1) {
+                    val item = buildExternalTrackItem(uri, displayName, extInfo, importable.first())
+                    _uiState.update { state ->
+                        val cur = state.activeSession ?: return@update state.copy(isOpeningFile = false)
+                        state.copy(
+                            isOpeningFile = false,
+                            activeSession = cur.copy(externalTracks = cur.externalTracks + item)
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isOpeningFile = false,
+                            pendingExternalImport = PendingExternalImport(
+                                uri = uri,
+                                fileName = displayName,
+                                info = extInfo,
+                                selectedStreamIndices = setOf(importable.first().streamIndex)
+                            )
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                DiagnosticLogger.logError(appContext, "ExternalMux", "Failed to probe external $uri", err)
+                _uiState.update {
+                    it.copy(
+                        isOpeningFile = false,
+                        bannerMessage = err.message ?: "Unable to read external media file"
+                    )
+                }
+            }
+        }
+    }
+
+    fun togglePendingImportStream(streamIndex: Int) {
+        _uiState.update { state ->
+            val pending = state.pendingExternalImport ?: return@update state
+            val next = pending.selectedStreamIndices.toMutableSet()
+            if (!next.add(streamIndex)) next.remove(streamIndex)
+            state.copy(pendingExternalImport = pending.copy(selectedStreamIndices = next))
+        }
+    }
+
+    fun dismissPendingExternalImport() {
+        _uiState.update { it.copy(pendingExternalImport = null) }
+    }
+
+    fun confirmPendingExternalImport() {
+        _uiState.update { state ->
+            val pending = state.pendingExternalImport ?: return@update state
+            val session = state.activeSession ?: return@update state.copy(pendingExternalImport = null)
+            val chosen = pending.info.tracks
+                .filter {
+                    (it.kind == FfiTrackKind.AUDIO || it.kind == FfiTrackKind.SUBTITLE) &&
+                        it.streamIndex in pending.selectedStreamIndices
+                }
+                .map { buildExternalTrackItem(pending.uri, pending.fileName, pending.info, it) }
+
+            state.copy(
+                pendingExternalImport = null,
+                activeSession = session.copy(externalTracks = session.externalTracks + chosen)
+            )
+        }
+    }
+
+    fun openEditExternalTrack(uid: String) {
+        val item = _uiState.value.activeSession?.externalTracks?.find { it.uid == uid } ?: return
+        _uiState.update { it.copy(editingExternalTrack = item) }
+    }
+
+    fun dismissEditExternalTrack() {
+        _uiState.update { it.copy(editingExternalTrack = null) }
+    }
+
+    fun applyEditExternalTrack(
+        uid: String,
+        title: String,
+        language: String,
+        isDefault: Boolean,
+        isForced: Boolean,
+        delayMs: Long,
+        fpsFrom: String,
+        clampToVideo: Boolean
+    ) {
+        _uiState.update { state ->
+            val session = state.activeSession ?: return@update state.copy(editingExternalTrack = null)
+            val updatedList = session.externalTracks.map { item ->
+                if (item.uid == uid) {
+                    item.copy(
+                        title = title,
+                        language = language,
+                        isDefault = isDefault,
+                        isForced = isForced,
+                        delayMs = delayMs,
+                        fpsFrom = fpsFrom,
+                        clampToVideo = clampToVideo
+                    )
+                } else {
+                    item
+                }
+            }
+            state.copy(
+                editingExternalTrack = null,
+                activeSession = session.copy(externalTracks = updatedList)
+            )
+        }
+    }
+
+    fun removeExternalTrack(uid: String) {
+        _uiState.update { state ->
+            val session = state.activeSession ?: return@update state
+            state.copy(
+                activeSession = session.copy(
+                    externalTracks = session.externalTracks.filterNot { it.uid == uid }
+                )
+            )
+        }
+    }
+
+    private fun buildExternalTrackItem(
+        uri: Uri,
+        fileName: String,
+        extInfo: FfiMediaInfo,
+        track: FfiTrackInfo
+    ): ExternalTrackItem {
+        val guessedLang = if (track.language.isBlank() || track.language.equals("und", ignoreCase = true)) {
+            runCatching { LlmeNative.guessLanguageFromFilename(fileName) }.getOrDefault("und")
+        } else {
+            track.language
+        }
+        val cleanTitle = track.title.ifBlank {
+            fileName.substringBeforeLast('.').ifBlank { fileName }
+        }
+        return ExternalTrackItem(
+            uid = UUID.randomUUID().toString(),
+            sourceUri = uri,
+            sourceFileName = fileName,
+            sourceDurationUs = extInfo.durationUs,
+            trackInfo = track,
+            title = cleanTitle,
+            language = guessedLang,
+            isDefault = track.isDefault,
+            isForced = track.isForced
+        )
+    }
+
     fun excludeIncompatibleTracks() {
-        val session = _uiState.value.activeSession ?: return
         val compat = evaluateRemuxCompatibility() ?: return
-        if (compat.incompatibleIndices.isEmpty()) return
-        val toDrop = compat.incompatibleIndices.toSet()
+        val dropPrimary = compat.incompatibleIndices.toSet()
+        val dropExtPositions = compat.incompatibleExternalPositions.map { it.toInt() }.toSet()
+        if (dropPrimary.isEmpty() && dropExtPositions.isEmpty()) return
         _uiState.update { state ->
             val cur = state.activeSession ?: return@update state
+            val keptExt = cur.externalTracks.filterIndexed { idx, _ -> idx !in dropExtPositions }
             state.copy(
                 activeSession = cur.copy(
-                    selectedTrackIndices = cur.selectedTrackIndices - toDrop
+                    selectedTrackIndices = cur.selectedTrackIndices - dropPrimary,
+                    externalTracks = keptExt
                 )
             )
         }
@@ -266,9 +498,9 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             val cur = state.activeSession ?: return@update state
             val allSelectable = cur.info.tracks
                 .filter {
-                    it.kind == com.llme.bridge.FfiTrackKind.VIDEO ||
-                        it.kind == com.llme.bridge.FfiTrackKind.AUDIO ||
-                        it.kind == com.llme.bridge.FfiTrackKind.SUBTITLE
+                    it.kind == FfiTrackKind.VIDEO ||
+                        it.kind == FfiTrackKind.AUDIO ||
+                        it.kind == FfiTrackKind.SUBTITLE
                 }
                 .map { it.streamIndex }
                 .toSet()
@@ -281,8 +513,9 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         val ordered = session.info.tracks
             .filter { session.selectedTrackIndices.contains(it.streamIndex) }
             .map { it.streamIndex }
+        val extFfi = session.externalTracks.map { it.toFfiTrackInfo() }
         return runCatching {
-            LlmeNative.evaluateRemuxCompatibility(session.info, ordered, session.targetContainer)
+            LlmeNative.evaluateMuxCompatibility(session.info, ordered, extFfi, session.targetContainer)
         }.getOrNull()
     }
 
@@ -291,9 +524,10 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         val ordered = session.info.tracks
             .filter { session.selectedTrackIndices.contains(it.streamIndex) }
             .map { it.streamIndex }
-        if (ordered.isEmpty()) return null
+        val extFfi = session.externalTracks.map { it.toFfiTrackInfo() }
+        if (ordered.isEmpty() && extFfi.isEmpty()) return null
         return runCatching {
-            LlmeNative.planRemuxOutputWithTarget(session.info, ordered, session.targetContainer)
+            LlmeNative.planMuxOutputWithTarget(session.info, ordered, extFfi, session.targetContainer)
         }.getOrNull()
     }
 
@@ -302,26 +536,32 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         val ordered = session.info.tracks
             .filter { session.selectedTrackIndices.contains(it.streamIndex) }
             .map { it.streamIndex }
-        if (ordered.isEmpty()) return
+        val extFfi = session.externalTracks.map { it.toFfiTrackInfo() }
+        if (ordered.isEmpty() && extFfi.isEmpty()) return
 
         val compat = runCatching {
-            LlmeNative.evaluateRemuxCompatibility(session.info, ordered, session.targetContainer)
+            LlmeNative.evaluateMuxCompatibility(session.info, ordered, extFfi, session.targetContainer)
         }.getOrNull()
         if (compat != null && compat.status != FfiContainerCompatStatus.COMPATIBLE) return
 
-        val plan = LlmeNative.planRemuxOutputWithTarget(session.info, ordered, session.targetContainer)
+        val plan = LlmeNative.planMuxOutputWithTarget(session.info, ordered, extFfi, session.targetContainer)
         val srcExt = session.info.fileName.substringAfterLast('.', "")
             .lowercase()
             .ifBlank { session.info.formatName.substringBefore(',').lowercase() }
         val isRemux = srcExt.isNotBlank() && !plan.extension.equals(srcExt, ignoreCase = true)
-        val estBytes = estimateOutputBytes(session.info, ordered)
+        val estBytes = estimateOutputBytes(session.info, ordered) +
+            estimateExternalBytes(session.externalTracks, session.info.durationUs)
+        val extAdded = session.externalTracks.size
+        val extSynced = session.externalTracks.count { it.hasSyncAdjustment() }
         openSaveSheetInternal(
             isSingleExtract = false,
             keepIndices = ordered,
             plan = plan,
             estimatedBytes = estBytes,
             isContainerRemux = isRemux,
-            sourceExtension = srcExt
+            sourceExtension = srcExt,
+            externalAddedCount = extAdded,
+            externalSyncedCount = extSynced
         )
     }
 
@@ -343,7 +583,9 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         plan: FfiOutputPlan,
         estimatedBytes: Long,
         isContainerRemux: Boolean = false,
-        sourceExtension: String = ""
+        sourceExtension: String = "",
+        externalAddedCount: Int = 0,
+        externalSyncedCount: Int = 0
     ) {
         viewModelScope.launch {
             val mediaRoot = activeMediaRootUri()
@@ -372,6 +614,8 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                         isSingleExtract = isSingleExtract,
                         isContainerRemux = isContainerRemux,
                         sourceExtension = sourceExtension,
+                        externalAddedCount = externalAddedCount,
+                        externalSyncedCount = externalSyncedCount,
                         keepIndices = keepIndices,
                         basePlan = plan,
                         editableBaseName = plan.baseName,
@@ -646,12 +890,48 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         )
         val plainExistingName = StorageManager.formatNormalizedPlainName(cleanBase, sheet.extension)
 
+        val videoFps = session.info.tracks
+            .firstOrNull { it.kind == FfiTrackKind.VIDEO && it.streamIndex in session.selectedTrackIndices }
+            ?.fps
+            ?: session.info.tracks.firstOrNull { it.kind == FfiTrackKind.VIDEO }?.fps
+            ?: 0.0
+
+        val externalJobInputs = if (sheet.isSingleExtract || session.externalTracks.isEmpty()) {
+            emptyList()
+        } else {
+            session.externalTracks
+                .groupBy { it.sourceUri }
+                .map { (uri, items) ->
+                    ExternalSourceJobInput(
+                        uri = uri,
+                        fileName = items.first().sourceFileName,
+                        tracks = items.map { ext ->
+                            ExternalTrackJobSpec(
+                                streamIndex = ext.trackInfo.streamIndex,
+                                delayMs = ext.delayMs,
+                                tsScale = ext.computeTsScale(videoFps),
+                                clampDurationUs = if (ext.clampToVideo && session.info.durationUs > 0L) {
+                                    session.info.durationUs
+                                } else {
+                                    0L
+                                },
+                                title = ext.title.ifBlank { null },
+                                language = ext.language.ifBlank { null },
+                                setDefault = ext.isDefault,
+                                setForced = ext.isForced
+                            )
+                        }
+                    )
+                }
+        }
+
         val config = ProcessingJobConfig(
             inputUri = session.uri,
             inputFileName = session.info.fileName,
             sourceFileSizeBytes = session.info.fileSize,
             estimatedOutputBytes = sheet.estimatedBytes,
             keepIndices = sheet.keepIndices,
+            externalInputs = externalJobInputs,
             muxerFormat = sheet.muxerFormat,
             extension = sheet.extension,
             baseName = cleanBase,
@@ -697,5 +977,19 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         return sumTrackBytes.coerceIn(32L * 1024L, info.fileSize)
+    }
+
+    private fun estimateExternalBytes(tracks: List<ExternalTrackItem>, fallbackDurUs: Long): Long {
+        var total = 0L
+        for (ext in tracks) {
+            val durUs = if (ext.sourceDurationUs > 0L) ext.sourceDurationUs else fallbackDurUs
+            val durSec = (durUs.coerceAtLeast(1_000_000L)) / 1_000_000.0
+            total += when {
+                ext.trackInfo.bitrate > 0L -> ((ext.trackInfo.bitrate / 8.0) * durSec).toLong()
+                ext.trackInfo.kind == FfiTrackKind.AUDIO -> (192_000.0 / 8.0 * durSec).toLong()
+                else -> 128L * 1024L
+            }
+        }
+        return total
     }
 }

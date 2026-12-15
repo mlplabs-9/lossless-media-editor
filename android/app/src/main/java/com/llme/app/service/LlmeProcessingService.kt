@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.text.format.Formatter
 import androidx.core.app.NotificationCompat
@@ -23,6 +24,9 @@ import com.llme.app.storage.PreparedOutput
 import com.llme.app.storage.SaveDestination
 import com.llme.app.storage.StorageManager
 import com.llme.bridge.FfiProgressUpdate
+import com.llme.bridge.FfiExternalInput
+import com.llme.bridge.FfiExternalTrackSpec
+import com.llme.bridge.FfiMuxRequest
 import com.llme.bridge.FfiRemuxRequest
 import com.llme.bridge.LlmeCancelHandle
 import com.llme.bridge.LlmeProgressCallback
@@ -35,12 +39,30 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+data class ExternalTrackJobSpec(
+    val streamIndex: Int,
+    val delayMs: Long,
+    val tsScale: Double,
+    val clampDurationUs: Long,
+    val title: String?,
+    val language: String?,
+    val setDefault: Boolean?,
+    val setForced: Boolean?
+)
+
+data class ExternalSourceJobInput(
+    val uri: Uri,
+    val fileName: String,
+    val tracks: List<ExternalTrackJobSpec>
+)
+
 data class ProcessingJobConfig(
     val inputUri: Uri,
     val inputFileName: String,
     val sourceFileSizeBytes: Long,
     val estimatedOutputBytes: Long,
     val keepIndices: List<Int>,
+    val externalInputs: List<ExternalSourceJobInput> = emptyList(),
     val muxerFormat: String,
     val extension: String,
     val baseName: String,
@@ -221,56 +243,102 @@ class LlmeProcessingService : Service() {
                 )
             )
 
-            val stats = inPfd.use { srcFd ->
-                val req = FfiRemuxRequest(
-                    inputFd = srcFd.fd,
-                    inputHint = config.inputFileName,
-                    outputFd = outObj.pfd.fd,
-                    outputFormat = config.muxerFormat,
-                    outputHint = outObj.displayName,
-                    keepIndices = config.keepIndices
-                )
+            val progressCallback = object : LlmeProgressCallback {
+                override fun onProgress(update: FfiProgressUpdate) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastUiUpdateMs < 100L && update.progressPct < 99.9) return
+                    lastUiUpdateMs = now
 
-                LlmeNative.remuxFd(
-                    request = req,
-                    cancel = cancelHandle,
-                    callback = object : LlmeProgressCallback {
-                        override fun onProgress(update: FfiProgressUpdate) {
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastUiUpdateMs < 100L && update.progressPct < 99.9) return
-                            lastUiUpdateMs = now
-
-                            val elapsedSec = ((now - startMs).coerceAtLeast(1L)) / 1000.0
-                            val written = update.bytesWritten.toLong()
-                            val speed = written / elapsedSec
-                            val pct = update.progressPct.coerceIn(0.0, 100.0)
-                            val etaSec = if (pct > 1.0 && pct < 100.0) {
-                                ((elapsedSec * (100.0 - pct)) / pct).toLong().coerceAtLeast(0L)
-                            } else {
-                                null
-                            }
-
-                            ProcessingCoordinator.updateState(
-                                ProcessingState.Running(
-                                    targetFilename = outObj.displayName,
-                                    displayPath = outObj.displayPath,
-                                    progressPct = pct,
-                                    bytesWritten = written,
-                                    estimatedTotalBytes = config.estimatedOutputBytes,
-                                    speedBytesPerSec = speed,
-                                    etaSeconds = etaSec,
-                                    packetsCopied = update.packetsCopied.toLong()
-                                )
-                            )
-
-                            if (now - lastNotifUpdateMs >= 450L) {
-                                lastNotifUpdateMs = now
-                                val nm = getSystemService(NotificationManager::class.java)
-                                nm.notify(NOTIF_ID, buildNotification(outObj.displayName, pct.toInt(), false))
-                            }
-                        }
+                    val elapsedSec = ((now - startMs).coerceAtLeast(1L)) / 1000.0
+                    val written = update.bytesWritten.toLong()
+                    val speed = written / elapsedSec
+                    val pct = update.progressPct.coerceIn(0.0, 100.0)
+                    val etaSec = if (pct > 1.0 && pct < 100.0) {
+                        ((elapsedSec * (100.0 - pct)) / pct).toLong().coerceAtLeast(0L)
+                    } else {
+                        null
                     }
-                )
+
+                    ProcessingCoordinator.updateState(
+                        ProcessingState.Running(
+                            targetFilename = outObj.displayName,
+                            displayPath = outObj.displayPath,
+                            progressPct = pct,
+                            bytesWritten = written,
+                            estimatedTotalBytes = config.estimatedOutputBytes,
+                            speedBytesPerSec = speed,
+                            etaSeconds = etaSec,
+                            packetsCopied = update.packetsCopied.toLong()
+                        )
+                    )
+
+                    if (now - lastNotifUpdateMs >= 450L) {
+                        lastNotifUpdateMs = now
+                        val nm = getSystemService(NotificationManager::class.java)
+                        nm.notify(NOTIF_ID, buildNotification(outObj.displayName, pct.toInt(), false))
+                    }
+                }
+            }
+
+            val stats = inPfd.use { srcFd ->
+                if (config.externalInputs.isEmpty()) {
+                    val req = FfiRemuxRequest(
+                        inputFd = srcFd.fd,
+                        inputHint = config.inputFileName,
+                        outputFd = outObj.pfd.fd,
+                        outputFormat = config.muxerFormat,
+                        outputHint = outObj.displayName,
+                        keepIndices = config.keepIndices
+                    )
+                    LlmeNative.remuxFd(
+                        request = req,
+                        cancel = cancelHandle,
+                        callback = progressCallback
+                    )
+                } else {
+                    val openedExternal = mutableListOf<Pair<ExternalSourceJobInput, ParcelFileDescriptor>>()
+                    try {
+                        for (extSrc in config.externalInputs) {
+                            val pfd = contentResolver.openFileDescriptor(extSrc.uri, "r")
+                                ?: error("Unable to open external file: ${extSrc.fileName}")
+                            openedExternal.add(extSrc to pfd)
+                        }
+                        val ffiExtInputs = openedExternal.map { (src, pfd) ->
+                            FfiExternalInput(
+                                inputFd = pfd.fd,
+                                inputHint = src.fileName,
+                                tracks = src.tracks.map { tr ->
+                                    FfiExternalTrackSpec(
+                                        streamIndex = tr.streamIndex,
+                                        delayMs = tr.delayMs,
+                                        tsScale = tr.tsScale,
+                                        clampDurationUs = tr.clampDurationUs,
+                                        title = tr.title,
+                                        language = tr.language,
+                                        setDefault = tr.setDefault,
+                                        setForced = tr.setForced
+                                    )
+                                }
+                            )
+                        }
+                        val req = FfiMuxRequest(
+                            primaryFd = srcFd.fd,
+                            primaryHint = config.inputFileName,
+                            keepIndices = config.keepIndices,
+                            externalInputs = ffiExtInputs,
+                            outputFd = outObj.pfd.fd,
+                            outputFormat = config.muxerFormat,
+                            outputHint = outObj.displayName
+                        )
+                        LlmeNative.muxFds(
+                            request = req,
+                            cancel = cancelHandle,
+                            callback = progressCallback
+                        )
+                    } finally {
+                        openedExternal.forEach { (_, pfd) -> runCatching { pfd.close() } }
+                    }
+                }
             }
 
             // 3. Atomic commit (IS_PENDING = 0) with post-finalize naming verification

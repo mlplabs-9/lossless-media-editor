@@ -2,6 +2,7 @@ package com.llme.app
 
 import com.llme.bridge.FfiDuplicatePlan
 import com.llme.bridge.FfiMediaInfo
+import com.llme.bridge.FfiMuxRequest
 import com.llme.bridge.FfiOutputPlan
 import com.llme.bridge.FfiRemuxCompatibility
 import com.llme.bridge.FfiRemuxRequest
@@ -10,10 +11,14 @@ import com.llme.bridge.FfiTrackInfo
 import com.llme.bridge.LlmeCancelHandle
 import com.llme.bridge.LlmeProgressCallback
 import com.llme.bridge.llmeEngineVersion
+import com.llme.bridge.llmeEvaluateMuxCompatibility
 import com.llme.bridge.llmeEvaluateRemuxCompatibility
 import com.llme.bridge.llmeFormatMediainfoReport
+import com.llme.bridge.llmeGuessLanguageFromFilename
 import com.llme.bridge.llmeInspectFd
+import com.llme.bridge.llmeMuxFds
 import com.llme.bridge.llmePlanExtractOutput
+import com.llme.bridge.llmePlanMuxOutputWithTarget
 import com.llme.bridge.llmePlanRemuxOutput
 import com.llme.bridge.llmePlanRemuxOutputWithTarget
 import com.llme.bridge.llmeRemuxFd
@@ -55,6 +60,15 @@ object LlmeNative {
         return llmeRemuxFd(request, cancel, callback)
     }
 
+    fun muxFds(
+        request: FfiMuxRequest,
+        cancel: LlmeCancelHandle?,
+        callback: LlmeProgressCallback?
+    ): FfiRemuxStats {
+        ensureLoaded()
+        return llmeMuxFds(request, cancel, callback)
+    }
+
     fun planRemuxOutput(info: FfiMediaInfo, keepIndices: List<Int>): FfiOutputPlan {
         ensureLoaded()
         return llmePlanRemuxOutput(info, keepIndices)
@@ -69,6 +83,16 @@ object LlmeNative {
         return llmePlanRemuxOutputWithTarget(info, keepIndices, targetContainer)
     }
 
+    fun planMuxOutputWithTarget(
+        info: FfiMediaInfo,
+        keepIndices: List<Int>,
+        externalTracks: List<FfiTrackInfo>,
+        targetContainer: String?
+    ): FfiOutputPlan {
+        ensureLoaded()
+        return llmePlanMuxOutputWithTarget(info, keepIndices, externalTracks, targetContainer)
+    }
+
     fun evaluateRemuxCompatibility(
         info: FfiMediaInfo,
         keepIndices: List<Int>,
@@ -76,6 +100,21 @@ object LlmeNative {
     ): FfiRemuxCompatibility {
         ensureLoaded()
         return llmeEvaluateRemuxCompatibility(info, keepIndices, targetContainer)
+    }
+
+    fun evaluateMuxCompatibility(
+        info: FfiMediaInfo,
+        keepIndices: List<Int>,
+        externalTracks: List<FfiTrackInfo>,
+        targetContainer: String?
+    ): FfiRemuxCompatibility {
+        ensureLoaded()
+        return llmeEvaluateMuxCompatibility(info, keepIndices, externalTracks, targetContainer)
+    }
+
+    fun guessLanguageFromFilename(filename: String): String {
+        ensureLoaded()
+        return llmeGuessLanguageFromFilename(filename)
     }
 
     fun planExtractOutput(info: FfiMediaInfo, track: FfiTrackInfo): FfiOutputPlan {

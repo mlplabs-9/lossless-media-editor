@@ -81,6 +81,28 @@ pub type LlmeProgressFn = Option<
     ),
 >;
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct LlmeExternalTrackSpec {
+    pub stream_index: i32,
+    pub delay_ms: i64,
+    pub ts_scale: c_double,
+    pub clamp_duration_us: i64,
+    pub title: *const c_char,
+    pub language: *const c_char,
+    pub set_default: i32,
+    pub set_forced: i32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct LlmeExternalInputSpec {
+    pub fd: i32,
+    pub filename_hint: *const c_char,
+    pub tracks: *const LlmeExternalTrackSpec,
+    pub track_count: i32,
+}
+
 extern "C" {
     pub fn llme_probe_fd(
         input_fd: i32,
@@ -100,6 +122,24 @@ extern "C" {
         output_hint: *const c_char,
         keep_indices: *const i32,
         keep_count: i32,
+        cancel_flag: *const i32,
+        progress_cb: LlmeProgressFn,
+        user_data: *mut c_void,
+        out_stats: *mut LlmeRemuxStats,
+        err_buf: *mut c_char,
+        err_buf_len: size_t,
+    ) -> i32;
+
+    pub fn llme_mux_fds(
+        primary_fd: i32,
+        primary_hint: *const c_char,
+        keep_indices: *const i32,
+        keep_count: i32,
+        ext_inputs: *const LlmeExternalInputSpec,
+        ext_input_count: i32,
+        output_fd: i32,
+        output_format: *const c_char,
+        output_hint: *const c_char,
         cancel_flag: *const i32,
         progress_cb: LlmeProgressFn,
         user_data: *mut c_void,

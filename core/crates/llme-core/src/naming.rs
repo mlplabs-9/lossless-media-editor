@@ -190,12 +190,22 @@ pub fn plan_remux_output_with_target(
     keep_indices: &[i32],
     target_container: Option<&str>,
 ) -> OutputPlan {
+    plan_mux_output_with_target(info, keep_indices, &[], target_container)
+}
+
+pub fn plan_mux_output_with_target(
+    info: &MediaInfo,
+    keep_indices: &[i32],
+    external_tracks: &[TrackInfo],
+    target_container: Option<&str>,
+) -> OutputPlan {
     let (stem, in_ext) = file_stem_and_ext(&info.file_name);
 
-    let kept: Vec<&TrackInfo> = keep_indices
+    let mut kept: Vec<&TrackInfo> = keep_indices
         .iter()
         .filter_map(|idx| info.tracks.iter().find(|t| t.stream_index == *idx))
         .collect();
+    kept.extend(external_tracks.iter());
 
     let has_video = kept.iter().any(|t| t.kind == TrackKind::Video);
     let has_audio = kept.iter().any(|t| t.kind == TrackKind::Audio);
@@ -271,25 +281,49 @@ pub fn plan_remux_output_with_target(
     }
 }
 
-fn evaluate_tracks_for_container(
-    tracks: &[&TrackInfo],
+pub fn evaluate_remux_compatibility(
+    info: &MediaInfo,
+    keep_indices: &[i32],
+    target_container: Option<&str>,
+) -> RemuxCompatibility {
+    evaluate_mux_compatibility(info, keep_indices, &[], target_container)
+}
+
+fn evaluate_combined_for_container(
+    primary_tracks: &[&TrackInfo],
+    external_tracks: &[TrackInfo],
     container_id: &str,
-) -> (ContainerCompatStatus, Vec<i32>) {
-    let incompat: Vec<i32> = tracks
+) -> (ContainerCompatStatus, Vec<i32>, Vec<u32>) {
+    let incompat_primary: Vec<i32> = primary_tracks
         .iter()
         .filter(|t| !is_track_compatible_with_container(t, container_id))
         .map(|t| t.stream_index)
         .collect();
+    let incompat_ext: Vec<u32> = external_tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !is_track_compatible_with_container(t, container_id))
+        .map(|(i, _)| i as u32)
+        .collect();
 
-    if incompat.is_empty() {
-        return (ContainerCompatStatus::Compatible, incompat);
+    if incompat_primary.is_empty() && incompat_ext.is_empty() {
+        return (
+            ContainerCompatStatus::Compatible,
+            incompat_primary,
+            incompat_ext,
+        );
     }
 
-    let compat_count = tracks.len().saturating_sub(incompat.len());
-    let has_video = tracks.iter().any(|t| t.kind == TrackKind::Video);
-    let has_compat_video = tracks
+    let total_count = primary_tracks.len() + external_tracks.len();
+    let compat_count = total_count.saturating_sub(incompat_primary.len() + incompat_ext.len());
+    let has_video = primary_tracks.iter().any(|t| t.kind == TrackKind::Video)
+        || external_tracks.iter().any(|t| t.kind == TrackKind::Video);
+    let has_compat_video = primary_tracks
         .iter()
-        .any(|t| t.kind == TrackKind::Video && is_track_compatible_with_container(t, container_id));
+        .any(|t| t.kind == TrackKind::Video && is_track_compatible_with_container(t, container_id))
+        || external_tracks.iter().any(|t| {
+            t.kind == TrackKind::Video && is_track_compatible_with_container(t, container_id)
+        });
 
     let status = if compat_count == 0 || (has_video && !has_compat_video) {
         ContainerCompatStatus::Blocked
@@ -297,16 +331,17 @@ fn evaluate_tracks_for_container(
         ContainerCompatStatus::Partial
     };
 
-    (status, incompat)
+    (status, incompat_primary, incompat_ext)
 }
 
-pub fn evaluate_remux_compatibility(
+pub fn evaluate_mux_compatibility(
     info: &MediaInfo,
     keep_indices: &[i32],
+    external_tracks: &[TrackInfo],
     target_container: Option<&str>,
 ) -> RemuxCompatibility {
     let (_, in_ext) = file_stem_and_ext(&info.file_name);
-    let kept: Vec<&TrackInfo> = keep_indices
+    let kept_primary: Vec<&TrackInfo> = keep_indices
         .iter()
         .filter_map(|idx| info.tracks.iter().find(|t| t.stream_index == *idx))
         .collect();
@@ -322,9 +357,14 @@ pub fn evaluate_remux_compatibility(
         })
         .collect();
 
-    let check_set: &[&TrackInfo] = if kept.is_empty() { &selectable } else { &kept };
+    let check_primary: &[&TrackInfo] = if kept_primary.is_empty() && external_tracks.is_empty() {
+        &selectable
+    } else {
+        &kept_primary
+    };
 
-    let has_video = check_set.iter().any(|t| t.kind == TrackKind::Video);
+    let has_video = check_primary.iter().any(|t| t.kind == TrackKind::Video)
+        || external_tracks.iter().any(|t| t.kind == TrackKind::Video);
     let candidate_ids: &[&str] = if has_video {
         &["mkv", "mp4", "mov", "webm"]
     } else {
@@ -335,19 +375,22 @@ pub fn evaluate_remux_compatibility(
         .iter()
         .filter_map(|cid| {
             let (id, label, fmt) = container_spec(cid)?;
-            let (status, incompatible_indices) = evaluate_tracks_for_container(check_set, id);
+            let (status, incompatible_indices, incompatible_external_positions) =
+                evaluate_combined_for_container(check_primary, external_tracks, id);
             Some(ContainerOption {
                 container_id: id.to_string(),
                 label: label.to_string(),
                 muxer_format: fmt.to_string(),
                 status,
                 incompatible_indices,
+                incompatible_external_positions,
             })
         })
         .collect();
 
-    let plan = plan_remux_output_with_target(info, keep_indices, target_container);
-    let (status, incompatible_indices) = evaluate_tracks_for_container(&kept, &plan.extension);
+    let plan = plan_mux_output_with_target(info, keep_indices, external_tracks, target_container);
+    let (status, incompatible_indices, incompatible_external_positions) =
+        evaluate_combined_for_container(&kept_primary, external_tracks, &plan.extension);
     let is_same_as_source = !in_ext.is_empty() && plan.extension.eq_ignore_ascii_case(&in_ext);
 
     RemuxCompatibility {
@@ -356,8 +399,47 @@ pub fn evaluate_remux_compatibility(
         is_same_as_source,
         status,
         incompatible_indices,
+        incompatible_external_positions,
         options,
     }
+}
+
+pub fn guess_language_from_filename(filename: &str) -> String {
+    let (stem, _) = file_stem_and_ext(filename);
+    let tokens: Vec<String> = stem
+        .split(['.', '_', '-', ' ', '[', ']', '(', ')'])
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase())
+        .collect();
+
+    for tok in tokens.iter().rev() {
+        let mapped = match tok.as_str() {
+            "hin" | "hi" | "hindi" => Some("hin"),
+            "eng" | "en" | "english" => Some("eng"),
+            "tam" | "ta" | "tamil" => Some("tam"),
+            "tel" | "te" | "telugu" => Some("tel"),
+            "mal" | "ml" | "malayalam" => Some("mal"),
+            "kan" | "kn" | "kannada" => Some("kan"),
+            "ben" | "bn" | "bengali" => Some("ben"),
+            "mar" | "mr" | "marathi" => Some("mar"),
+            "guj" | "gu" | "gujarati" => Some("guj"),
+            "pan" | "pa" | "punjabi" => Some("pan"),
+            "urd" | "ur" | "urdu" => Some("urd"),
+            "jpn" | "ja" | "japanese" => Some("jpn"),
+            "kor" | "ko" | "korean" => Some("kor"),
+            "spa" | "es" | "spanish" => Some("spa"),
+            "fre" | "fra" | "fr" | "french" => Some("fre"),
+            "ger" | "deu" | "de" | "german" => Some("ger"),
+            "chi" | "zho" | "zh" | "chinese" => Some("chi"),
+            "ara" | "ar" | "arabic" => Some("ara"),
+            "rus" | "ru" | "russian" => Some("rus"),
+            _ => None,
+        };
+        if let Some(code) = mapped {
+            return code.to_string();
+        }
+    }
+    "und".to_string()
 }
 
 pub fn plan_extract_output(info: &MediaInfo, track: &TrackInfo) -> OutputPlan {

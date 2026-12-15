@@ -212,6 +212,33 @@ private fun SaveOverlayContent(
                     }
                 }
 
+                if (sheetState.externalAddedCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = okBg,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (sheetState.externalSyncedCount > 0) {
+                                stringResource(
+                                    R.string.ext_save_badge_synced_fmt,
+                                    sheetState.externalAddedCount,
+                                    sheetState.externalSyncedCount
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.ext_save_badge_fmt,
+                                    sheetState.externalAddedCount
+                                )
+                            },
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = okFg,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+
                 // Editable filename with locked monospace extension badge
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(

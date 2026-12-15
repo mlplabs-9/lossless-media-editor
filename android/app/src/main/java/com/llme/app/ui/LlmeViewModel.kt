@@ -589,6 +589,7 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setLanguage(tag: String) {
+        if (preferences.value.languageTag == tag) return
         viewModelScope.launch {
             prefsStore.setLanguage(tag)
             AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))

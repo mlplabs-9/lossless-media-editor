@@ -291,3 +291,121 @@ fn bframe_mkv_remux_and_clean_format_name() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cross_container_remux_mkv_mp4_webm_succeeds() {
+    use llme_core::{
+        evaluate_remux_compatibility, inspect_path, plan_remux_output_with_target, remux_path,
+        ContainerCompatStatus,
+    };
+    use std::fs;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!("llme_remux_{}_{}", std::process::id(), nanos));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).expect("create tmp dir");
+
+    let srt_path = tmp.join("sub.srt");
+    fs::write(&srt_path, "1\n00:00:01,000 --> 00:00:03,000\nHello LLME\n").expect("write srt");
+
+    let src_mkv = tmp.join("source.mkv");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=3:size=320x240:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3:sample_rate=48000",
+            "-i",
+            srt_path.to_str().unwrap(),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:s",
+            "-c:v",
+            "mpeg4",
+            "-b:v",
+            "400k",
+            "-c:a",
+            "aac",
+            "-c:s",
+            "subrip",
+            src_mkv.to_str().unwrap(),
+        ])
+        .status();
+
+    let Ok(st) = status else {
+        let _ = fs::remove_dir_all(&tmp);
+        return;
+    };
+    if !st.success() {
+        let _ = fs::remove_dir_all(&tmp);
+        return;
+    }
+
+    let info = inspect_path(&src_mkv).expect("inspect source.mkv");
+    assert_eq!(info.video_count(), 1);
+    assert_eq!(info.audio_count(), 1);
+    assert_eq!(info.subtitle_count(), 1);
+
+    // MKV (MPEG4 + AAC + SubRip) -> MP4 should flag SubRip (#2) as incompatible
+    let compat_all = evaluate_remux_compatibility(&info, &[0, 1, 2], Some("mp4"));
+    assert_eq!(compat_all.status, ContainerCompatStatus::Partial);
+    assert_eq!(compat_all.incompatible_indices, vec![2]);
+
+    // Keep only compatible streams [0, 1] and remux MKV -> MP4
+    let plan_mp4 = plan_remux_output_with_target(&info, &[0, 1], Some("mp4"));
+    assert_eq!(plan_mp4.extension, "mp4");
+    assert_eq!(plan_mp4.muxer_format, "mp4");
+
+    let out_mp4 = tmp.join("remuxed.mp4");
+    let stats = remux_path(
+        &src_mkv,
+        &out_mp4,
+        Some(&plan_mp4.muxer_format),
+        &[0, 1],
+        None,
+        |_| {},
+    )
+    .expect("remux MKV -> MP4");
+    assert!(stats.packets_copied > 0);
+
+    let mp4_info = inspect_path(&out_mp4).expect("inspect remuxed.mp4");
+    assert_eq!(mp4_info.video_count(), 1);
+    assert_eq!(mp4_info.audio_count(), 1);
+    assert_eq!(mp4_info.subtitle_count(), 0);
+
+    // Remux MP4 -> MKV round-trip
+    let plan_mkv = plan_remux_output_with_target(&mp4_info, &[0, 1], Some("mkv"));
+    assert_eq!(plan_mkv.extension, "mkv");
+    let out_mkv = tmp.join("roundtrip.mkv");
+    remux_path(
+        &out_mp4,
+        &out_mkv,
+        Some(&plan_mkv.muxer_format),
+        &[0, 1],
+        None,
+        |_| {},
+    )
+    .expect("remux MP4 -> MKV");
+    let rt_info = inspect_path(&out_mkv).expect("inspect roundtrip.mkv");
+    assert_eq!(rt_info.video_count(), 1);
+    assert_eq!(rt_info.audio_count(), 1);
+
+    let _ = fs::remove_dir_all(&tmp);
+}

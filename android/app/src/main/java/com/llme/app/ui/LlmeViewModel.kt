@@ -20,7 +20,9 @@ import com.llme.app.storage.StorageManager
 import com.llme.bridge.FfiDuplicatePlan
 import com.llme.bridge.FfiMediaInfo
 import com.llme.bridge.FfiOutputFolder
+import com.llme.bridge.FfiContainerCompatStatus
 import com.llme.bridge.FfiOutputPlan
+import com.llme.bridge.FfiRemuxCompatibility
 import com.llme.bridge.FfiTrackInfo
 import com.llme.bridge.FfiTrackKind
 import kotlinx.coroutines.Dispatchers
@@ -44,11 +46,14 @@ enum class AppTab {
 data class ActiveMediaSession(
     val uri: Uri,
     val info: FfiMediaInfo,
-    val selectedTrackIndices: Set<Int>
+    val selectedTrackIndices: Set<Int>,
+    val targetContainer: String? = null
 )
 
 data class SaveSheetState(
     val isSingleExtract: Boolean,
+    val isContainerRemux: Boolean = false,
+    val sourceExtension: String = "",
     val keepIndices: List<Int>,
     val basePlan: FfiOutputPlan,
     val editableBaseName: String,
@@ -229,13 +234,67 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectTargetContainer(containerId: String?) {
+        val normalized = containerId
+            ?.trim()
+            ?.trimStart('.')
+            ?.lowercase()
+            ?.takeIf { it.isNotEmpty() && it != "auto" }
+        _uiState.update { state ->
+            val session = state.activeSession ?: return@update state
+            state.copy(activeSession = session.copy(targetContainer = normalized))
+        }
+    }
+
+    fun excludeIncompatibleTracks() {
+        val session = _uiState.value.activeSession ?: return
+        val compat = evaluateRemuxCompatibility() ?: return
+        if (compat.incompatibleIndices.isEmpty()) return
+        val toDrop = compat.incompatibleIndices.toSet()
+        _uiState.update { state ->
+            val cur = state.activeSession ?: return@update state
+            state.copy(
+                activeSession = cur.copy(
+                    selectedTrackIndices = cur.selectedTrackIndices - toDrop
+                )
+            )
+        }
+    }
+
+    fun restoreAllTracks() {
+        _uiState.update { state ->
+            val cur = state.activeSession ?: return@update state
+            val allSelectable = cur.info.tracks
+                .filter {
+                    it.kind == com.llme.bridge.FfiTrackKind.VIDEO ||
+                        it.kind == com.llme.bridge.FfiTrackKind.AUDIO ||
+                        it.kind == com.llme.bridge.FfiTrackKind.SUBTITLE
+                }
+                .map { it.streamIndex }
+                .toSet()
+            state.copy(activeSession = cur.copy(selectedTrackIndices = allSelectable))
+        }
+    }
+
+    fun evaluateRemuxCompatibility(): FfiRemuxCompatibility? {
+        val session = _uiState.value.activeSession ?: return null
+        val ordered = session.info.tracks
+            .filter { session.selectedTrackIndices.contains(it.streamIndex) }
+            .map { it.streamIndex }
+        return runCatching {
+            LlmeNative.evaluateRemuxCompatibility(session.info, ordered, session.targetContainer)
+        }.getOrNull()
+    }
+
     fun previewRemuxOutputPlan(): FfiOutputPlan? {
         val session = _uiState.value.activeSession ?: return null
         val ordered = session.info.tracks
             .filter { session.selectedTrackIndices.contains(it.streamIndex) }
             .map { it.streamIndex }
         if (ordered.isEmpty()) return null
-        return runCatching { LlmeNative.planRemuxOutput(session.info, ordered) }.getOrNull()
+        return runCatching {
+            LlmeNative.planRemuxOutputWithTarget(session.info, ordered, session.targetContainer)
+        }.getOrNull()
     }
 
     fun openRemuxSaveDialog() {
@@ -245,9 +304,25 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             .map { it.streamIndex }
         if (ordered.isEmpty()) return
 
-        val plan = LlmeNative.planRemuxOutput(session.info, ordered)
+        val compat = runCatching {
+            LlmeNative.evaluateRemuxCompatibility(session.info, ordered, session.targetContainer)
+        }.getOrNull()
+        if (compat != null && compat.status != FfiContainerCompatStatus.COMPATIBLE) return
+
+        val plan = LlmeNative.planRemuxOutputWithTarget(session.info, ordered, session.targetContainer)
+        val srcExt = session.info.fileName.substringAfterLast('.', "")
+            .lowercase()
+            .ifBlank { session.info.formatName.substringBefore(',').lowercase() }
+        val isRemux = srcExt.isNotBlank() && !plan.extension.equals(srcExt, ignoreCase = true)
         val estBytes = estimateOutputBytes(session.info, ordered)
-        openSaveSheetInternal(isSingleExtract = false, keepIndices = ordered, plan = plan, estimatedBytes = estBytes)
+        openSaveSheetInternal(
+            isSingleExtract = false,
+            keepIndices = ordered,
+            plan = plan,
+            estimatedBytes = estBytes,
+            isContainerRemux = isRemux,
+            sourceExtension = srcExt
+        )
     }
 
     fun openExtractSaveDialog(track: FfiTrackInfo) {
@@ -266,7 +341,9 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         isSingleExtract: Boolean,
         keepIndices: List<Int>,
         plan: FfiOutputPlan,
-        estimatedBytes: Long
+        estimatedBytes: Long,
+        isContainerRemux: Boolean = false,
+        sourceExtension: String = ""
     ) {
         viewModelScope.launch {
             val mediaRoot = activeMediaRootUri()
@@ -293,6 +370,8 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     saveSheet = SaveSheetState(
                         isSingleExtract = isSingleExtract,
+                        isContainerRemux = isContainerRemux,
+                        sourceExtension = sourceExtension,
                         keepIndices = keepIndices,
                         basePlan = plan,
                         editableBaseName = plan.baseName,

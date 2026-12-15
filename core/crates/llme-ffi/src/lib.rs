@@ -1,6 +1,7 @@
 use llme_core::{
-    CancelToken, DuplicatePlan, LlmeError, MediaInfo, OutputFolder, OutputPlan, ProgressUpdate,
-    RemuxRequest, RemuxStats, TrackInfo, TrackKind,
+    CancelToken, ContainerCompatStatus, ContainerOption, DuplicatePlan, LlmeError, MediaInfo,
+    OutputFolder, OutputPlan, ProgressUpdate, RemuxCompatibility, RemuxRequest, RemuxStats,
+    TrackInfo, TrackKind,
 };
 use std::sync::Arc;
 
@@ -369,10 +370,93 @@ pub fn llme_remux_fd(
     .map_err(Into::into)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiContainerCompatStatus {
+    Compatible,
+    Partial,
+    Blocked,
+}
+
+impl From<ContainerCompatStatus> for FfiContainerCompatStatus {
+    fn from(s: ContainerCompatStatus) -> Self {
+        match s {
+            ContainerCompatStatus::Compatible => Self::Compatible,
+            ContainerCompatStatus::Partial => Self::Partial,
+            ContainerCompatStatus::Blocked => Self::Blocked,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiContainerOption {
+    pub container_id: String,
+    pub label: String,
+    pub muxer_format: String,
+    pub status: FfiContainerCompatStatus,
+    pub incompatible_indices: Vec<i32>,
+}
+
+impl From<ContainerOption> for FfiContainerOption {
+    fn from(o: ContainerOption) -> Self {
+        Self {
+            container_id: o.container_id,
+            label: o.label,
+            muxer_format: o.muxer_format,
+            status: o.status.into(),
+            incompatible_indices: o.incompatible_indices,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiRemuxCompatibility {
+    pub effective_container: String,
+    pub effective_muxer_format: String,
+    pub is_same_as_source: bool,
+    pub status: FfiContainerCompatStatus,
+    pub incompatible_indices: Vec<i32>,
+    pub options: Vec<FfiContainerOption>,
+}
+
+impl From<RemuxCompatibility> for FfiRemuxCompatibility {
+    fn from(r: RemuxCompatibility) -> Self {
+        Self {
+            effective_container: r.effective_container,
+            effective_muxer_format: r.effective_muxer_format,
+            is_same_as_source: r.is_same_as_source,
+            status: r.status.into(),
+            incompatible_indices: r.incompatible_indices,
+            options: r.options.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 #[uniffi::export]
 pub fn llme_plan_remux_output(info: FfiMediaInfo, keep_indices: Vec<i32>) -> FfiOutputPlan {
     let core_info: MediaInfo = info.into();
     llme_core::plan_remux_output(&core_info, &keep_indices).into()
+}
+
+#[uniffi::export]
+pub fn llme_plan_remux_output_with_target(
+    info: FfiMediaInfo,
+    keep_indices: Vec<i32>,
+    target_container: Option<String>,
+) -> FfiOutputPlan {
+    let core_info: MediaInfo = info.into();
+    llme_core::plan_remux_output_with_target(&core_info, &keep_indices, target_container.as_deref())
+        .into()
+}
+
+#[uniffi::export]
+pub fn llme_evaluate_remux_compatibility(
+    info: FfiMediaInfo,
+    keep_indices: Vec<i32>,
+    target_container: Option<String>,
+) -> FfiRemuxCompatibility {
+    let core_info: MediaInfo = info.into();
+    llme_core::evaluate_remux_compatibility(&core_info, &keep_indices, target_container.as_deref())
+        .into()
 }
 
 #[uniffi::export]

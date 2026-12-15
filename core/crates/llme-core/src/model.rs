@@ -98,6 +98,32 @@ pub struct OutputPlan {
     pub auto_folder: OutputFolder,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerCompatStatus {
+    Compatible,
+    Partial,
+    Blocked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerOption {
+    pub container_id: String,
+    pub label: String,
+    pub muxer_format: String,
+    pub status: ContainerCompatStatus,
+    pub incompatible_indices: Vec<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemuxCompatibility {
+    pub effective_container: String,
+    pub effective_muxer_format: String,
+    pub is_same_as_source: bool,
+    pub status: ContainerCompatStatus,
+    pub incompatible_indices: Vec<i32>,
+    pub options: Vec<ContainerOption>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicatePlan {
     pub target_filename: String,

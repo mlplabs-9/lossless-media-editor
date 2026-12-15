@@ -1,4 +1,7 @@
-use crate::model::{DuplicatePlan, MediaInfo, OutputFolder, OutputPlan, TrackInfo, TrackKind};
+use crate::model::{
+    ContainerCompatStatus, ContainerOption, DuplicatePlan, MediaInfo, OutputFolder, OutputPlan,
+    RemuxCompatibility, TrackInfo, TrackKind,
+};
 use std::collections::HashSet;
 
 pub fn sanitize_filename(raw: &str) -> String {
@@ -45,6 +48,73 @@ fn is_mp4_compatible(track: &TrackInfo) -> bool {
             | "alac"
             | "mov_text"
     )
+}
+
+fn is_mov_compatible(track: &TrackInfo) -> bool {
+    if track.codec_name.starts_with("pcm_") {
+        return true;
+    }
+    matches!(
+        track.codec_name.as_str(),
+        "h264" | "hevc" | "av1" | "mpeg4" | "aac" | "mp3" | "ac3" | "eac3" | "alac" | "mov_text"
+    )
+}
+
+fn is_webm_compatible(track: &TrackInfo) -> bool {
+    matches!(
+        track.codec_name.as_str(),
+        "vp8" | "vp9" | "av1" | "opus" | "vorbis" | "webvtt"
+    )
+}
+
+fn is_m4a_compatible(track: &TrackInfo) -> bool {
+    if track.kind != TrackKind::Audio {
+        return false;
+    }
+    matches!(
+        track.codec_name.as_str(),
+        "aac" | "alac" | "mp3" | "ac3" | "eac3" | "flac" | "opus"
+    )
+}
+
+fn is_mka_compatible(track: &TrackInfo) -> bool {
+    matches!(track.kind, TrackKind::Audio | TrackKind::Subtitle)
+}
+
+pub fn is_track_compatible_with_container(track: &TrackInfo, container_id: &str) -> bool {
+    match container_id
+        .trim()
+        .trim_start_matches('.')
+        .to_lowercase()
+        .as_str()
+    {
+        "" | "auto" | "mkv" => true,
+        "mka" => is_mka_compatible(track),
+        "mp4" => is_mp4_compatible(track),
+        "mov" => is_mov_compatible(track),
+        "webm" => is_webm_compatible(track),
+        "m4a" => is_m4a_compatible(track),
+        "mks" => track.kind == TrackKind::Subtitle,
+        "srt" | "ass" | "vtt" | "sup" | "wav" | "mp3" | "flac" | "opus" | "ogg" => true,
+        _ => false,
+    }
+}
+
+fn container_spec(container_id: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match container_id
+        .trim()
+        .trim_start_matches('.')
+        .to_lowercase()
+        .as_str()
+    {
+        "mkv" => Some(("mkv", "MKV", "matroska")),
+        "mp4" => Some(("mp4", "MP4", "mp4")),
+        "mov" => Some(("mov", "MOV", "mov")),
+        "webm" => Some(("webm", "WebM", "webm")),
+        "mka" => Some(("mka", "MKA", "matroska")),
+        "m4a" => Some(("m4a", "M4A", "mp4")),
+        _ => None,
+    }
 }
 
 pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
@@ -99,9 +169,28 @@ fn single_subtitle_container(codec: &str) -> (&'static str, &'static str) {
     }
 }
 
+fn normalize_target_container(target_container: Option<&str>) -> Option<String> {
+    let raw = target_container?
+        .trim()
+        .trim_start_matches('.')
+        .to_lowercase();
+    if raw.is_empty() || raw == "auto" {
+        None
+    } else {
+        Some(raw)
+    }
+}
+
 pub fn plan_remux_output(info: &MediaInfo, keep_indices: &[i32]) -> OutputPlan {
+    plan_remux_output_with_target(info, keep_indices, None)
+}
+
+pub fn plan_remux_output_with_target(
+    info: &MediaInfo,
+    keep_indices: &[i32],
+    target_container: Option<&str>,
+) -> OutputPlan {
     let (stem, in_ext) = file_stem_and_ext(&info.file_name);
-    let base_name = build_safe_base(&stem, "_llme", "mkv");
 
     let kept: Vec<&TrackInfo> = keep_indices
         .iter()
@@ -112,19 +201,32 @@ pub fn plan_remux_output(info: &MediaInfo, keep_indices: &[i32]) -> OutputPlan {
     let has_audio = kept.iter().any(|t| t.kind == TrackKind::Audio);
     let has_sub = kept.iter().any(|t| t.kind == TrackKind::Subtitle);
 
+    if let Some(target) = normalize_target_container(target_container) {
+        if let Some((ext, _label, fmt)) = container_spec(&target) {
+            let auto_folder = if has_video {
+                OutputFolder::Videos
+            } else if has_sub && !has_audio {
+                OutputFolder::Subtitles
+            } else {
+                OutputFolder::Audio
+            };
+            return OutputPlan {
+                base_name: build_safe_base(&stem, "_llme", ext),
+                extension: ext.to_string(),
+                muxer_format: fmt.to_string(),
+                auto_folder,
+            };
+        }
+    }
+
+    let base_name = build_safe_base(&stem, "_llme", "mkv");
+
     if has_video {
         let (ext, fmt) = if in_ext == "mp4" && kept.iter().all(|t| is_mp4_compatible(t)) {
             ("mp4", "mp4")
-        } else if in_ext == "mov" && kept.iter().all(|t| is_mp4_compatible(t)) {
+        } else if in_ext == "mov" && kept.iter().all(|t| is_mov_compatible(t)) {
             ("mov", "mov")
-        } else if in_ext == "webm"
-            && kept.iter().all(|t| {
-                matches!(
-                    t.codec_name.as_str(),
-                    "vp8" | "vp9" | "av1" | "opus" | "vorbis" | "webvtt"
-                )
-            })
-        {
+        } else if in_ext == "webm" && kept.iter().all(|t| is_webm_compatible(t)) {
             ("webm", "webm")
         } else {
             ("mkv", "matroska")
@@ -166,6 +268,95 @@ pub fn plan_remux_output(info: &MediaInfo, keep_indices: &[i32]) -> OutputPlan {
             muxer_format: "matroska".to_string(),
             auto_folder: OutputFolder::Audio,
         }
+    }
+}
+
+fn evaluate_tracks_for_container(
+    tracks: &[&TrackInfo],
+    container_id: &str,
+) -> (ContainerCompatStatus, Vec<i32>) {
+    let incompat: Vec<i32> = tracks
+        .iter()
+        .filter(|t| !is_track_compatible_with_container(t, container_id))
+        .map(|t| t.stream_index)
+        .collect();
+
+    if incompat.is_empty() {
+        return (ContainerCompatStatus::Compatible, incompat);
+    }
+
+    let compat_count = tracks.len().saturating_sub(incompat.len());
+    let has_video = tracks.iter().any(|t| t.kind == TrackKind::Video);
+    let has_compat_video = tracks
+        .iter()
+        .any(|t| t.kind == TrackKind::Video && is_track_compatible_with_container(t, container_id));
+
+    let status = if compat_count == 0 || (has_video && !has_compat_video) {
+        ContainerCompatStatus::Blocked
+    } else {
+        ContainerCompatStatus::Partial
+    };
+
+    (status, incompat)
+}
+
+pub fn evaluate_remux_compatibility(
+    info: &MediaInfo,
+    keep_indices: &[i32],
+    target_container: Option<&str>,
+) -> RemuxCompatibility {
+    let (_, in_ext) = file_stem_and_ext(&info.file_name);
+    let kept: Vec<&TrackInfo> = keep_indices
+        .iter()
+        .filter_map(|idx| info.tracks.iter().find(|t| t.stream_index == *idx))
+        .collect();
+
+    let selectable: Vec<&TrackInfo> = info
+        .tracks
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.kind,
+                TrackKind::Video | TrackKind::Audio | TrackKind::Subtitle
+            )
+        })
+        .collect();
+
+    let check_set: &[&TrackInfo] = if kept.is_empty() { &selectable } else { &kept };
+
+    let has_video = check_set.iter().any(|t| t.kind == TrackKind::Video);
+    let candidate_ids: &[&str] = if has_video {
+        &["mkv", "mp4", "mov", "webm"]
+    } else {
+        &["mka", "m4a", "webm"]
+    };
+
+    let options: Vec<ContainerOption> = candidate_ids
+        .iter()
+        .filter_map(|cid| {
+            let (id, label, fmt) = container_spec(cid)?;
+            let (status, incompatible_indices) = evaluate_tracks_for_container(check_set, id);
+            Some(ContainerOption {
+                container_id: id.to_string(),
+                label: label.to_string(),
+                muxer_format: fmt.to_string(),
+                status,
+                incompatible_indices,
+            })
+        })
+        .collect();
+
+    let plan = plan_remux_output_with_target(info, keep_indices, target_container);
+    let (status, incompatible_indices) = evaluate_tracks_for_container(&kept, &plan.extension);
+    let is_same_as_source = !in_ext.is_empty() && plan.extension.eq_ignore_ascii_case(&in_ext);
+
+    RemuxCompatibility {
+        effective_container: plan.extension,
+        effective_muxer_format: plan.muxer_format,
+        is_same_as_source,
+        status,
+        incompatible_indices,
+        options,
     }
 }
 

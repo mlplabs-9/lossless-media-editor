@@ -173,7 +173,7 @@ private fun SaveOverlayContent(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = stringResource(R.string.save_dialog_title),
+                        text = stringResource(if (sheetState.isContainerRemux) R.string.remux_dialog_title else R.string.save_dialog_title),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Medium,
                         letterSpacing = (-0.3).sp
@@ -189,6 +189,26 @@ private fun SaveOverlayContent(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
+                    }
+                }
+
+                if (sheetState.isContainerRemux && sheetState.sourceExtension.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = okBg,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.remux_dialog_badge_fmt,
+                                sheetState.sourceExtension.uppercase(),
+                                sheetState.extension.uppercase()
+                            ),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = okFg,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                        )
                     }
                 }
 

@@ -3,16 +3,19 @@ package com.llme.app
 import com.llme.bridge.FfiDuplicatePlan
 import com.llme.bridge.FfiMediaInfo
 import com.llme.bridge.FfiOutputPlan
+import com.llme.bridge.FfiRemuxCompatibility
 import com.llme.bridge.FfiRemuxRequest
 import com.llme.bridge.FfiRemuxStats
 import com.llme.bridge.FfiTrackInfo
 import com.llme.bridge.LlmeCancelHandle
 import com.llme.bridge.LlmeProgressCallback
 import com.llme.bridge.llmeEngineVersion
+import com.llme.bridge.llmeEvaluateRemuxCompatibility
 import com.llme.bridge.llmeFormatMediainfoReport
 import com.llme.bridge.llmeInspectFd
 import com.llme.bridge.llmePlanExtractOutput
 import com.llme.bridge.llmePlanRemuxOutput
+import com.llme.bridge.llmePlanRemuxOutputWithTarget
 import com.llme.bridge.llmeRemuxFd
 import com.llme.bridge.llmeResolveDuplicateName
 import com.llme.bridge.llmeSanitizeFilename
@@ -55,6 +58,24 @@ object LlmeNative {
     fun planRemuxOutput(info: FfiMediaInfo, keepIndices: List<Int>): FfiOutputPlan {
         ensureLoaded()
         return llmePlanRemuxOutput(info, keepIndices)
+    }
+
+    fun planRemuxOutputWithTarget(
+        info: FfiMediaInfo,
+        keepIndices: List<Int>,
+        targetContainer: String?
+    ): FfiOutputPlan {
+        ensureLoaded()
+        return llmePlanRemuxOutputWithTarget(info, keepIndices, targetContainer)
+    }
+
+    fun evaluateRemuxCompatibility(
+        info: FfiMediaInfo,
+        keepIndices: List<Int>,
+        targetContainer: String?
+    ): FfiRemuxCompatibility {
+        ensureLoaded()
+        return llmeEvaluateRemuxCompatibility(info, keepIndices, targetContainer)
     }
 
     fun planExtractOutput(info: FfiMediaInfo, track: FfiTrackInfo): FfiOutputPlan {

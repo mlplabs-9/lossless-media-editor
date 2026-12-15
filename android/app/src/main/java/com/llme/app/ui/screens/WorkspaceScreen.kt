@@ -12,8 +12,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,8 +42,11 @@ import com.llme.app.LlmeNative
 import com.llme.app.R
 import com.llme.app.ui.ActiveMediaSession
 import com.llme.app.ui.theme.CategoryColors
+import com.llme.bridge.FfiContainerCompatStatus
+import com.llme.bridge.FfiContainerOption
 import com.llme.bridge.FfiMediaInfo
 import com.llme.bridge.FfiOutputPlan
+import com.llme.bridge.FfiRemuxCompatibility
 import com.llme.bridge.FfiTrackInfo
 import com.llme.bridge.FfiTrackKind
 
@@ -53,7 +58,11 @@ fun WorkspaceScreen(
     subTab: Int,
     hideFolderPath: Boolean,
     remuxPreviewPlan: FfiOutputPlan?,
+    remuxCompat: FfiRemuxCompatibility?,
     onSelectSubTab: (Int) -> Unit,
+    onSelectTargetContainer: (String?) -> Unit,
+    onExcludeIncompatibleTracks: () -> Unit,
+    onRestoreAllTracks: () -> Unit,
     onToggleHideFolderPath: (Boolean) -> Unit,
     onToggleTrack: (Int) -> Unit,
     onExtractTrack: (FfiTrackInfo) -> Unit,
@@ -154,6 +163,21 @@ fun WorkspaceScreen(
     val keptCount = selectableTracks.count { it.streamIndex in session.selectedTrackIndices }
     val allKept = selectableTracks.isNotEmpty() && keptCount == selectableTracks.size
 
+    val sourceExt = remember(info) {
+        info.fileName.substringAfterLast('.', "")
+            .lowercase()
+            .ifBlank { info.formatName.substringBefore(',').lowercase() }
+    }
+    val effExt = remuxCompat?.effectiveContainer
+        ?: remuxPreviewPlan?.extension
+        ?: sourceExt.ifBlank { "mkv" }
+    val isSameAsSource = remuxCompat?.isSameAsSource
+        ?: (sourceExt.isNotBlank() && effExt.equals(sourceExt, ignoreCase = true))
+    val incompatibleSet = remember(remuxCompat) {
+        remuxCompat?.incompatibleIndices?.toSet().orEmpty()
+    }
+    val hasFloatingBar = subTab == 1 || subTab == 2
+
     val reportText = remember(info, session.uri, hideFolderPath) {
         LlmeNative.formatReport(info, session.uri.toString(), hideFolderPath)
     }
@@ -171,7 +195,7 @@ fun WorkspaceScreen(
                     start = if (isTablet) 20.dp else 14.dp,
                     end = if (isTablet) 20.dp else 14.dp,
                     top = if (isTablet) 16.dp else 12.dp,
-                    bottom = if (subTab == 1) 108.dp else 32.dp
+                    bottom = if (hasFloatingBar) 108.dp else 32.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
@@ -193,85 +217,139 @@ fun WorkspaceScreen(
                     )
                 }
 
-                // 2. Segmented Pill Sub-Tabs (MediaInfo | Track Manager)
+                // 2. Segmented Pill Sub-Tabs (MediaInfo | Track Manager | Remux)
                 item {
                     WorkspaceSubTabs(
+                        isTablet = isTablet,
                         subTab = subTab,
                         onSelectSubTab = onSelectSubTab
                     )
                 }
 
                 // 3. Active Tab Content
-                if (subTab == 0) {
-                    val cards = buildMediaInfoCards(
-                        context = context,
-                        info = info,
-                        darkTheme = darkTheme,
-                        generalTitle = context.getString(R.string.label_general),
-                        chaptersTitle = context.getString(R.string.label_chapters)
-                    )
-                    cards.forEachIndexed { idx, card ->
-                        item(key = "mi_${idx}_${card.title}") {
-                            SpecSectionBlock(
-                                card = card,
-                                showHidePathToggle = idx == 0,
-                                hideFolderPath = hideFolderPath,
-                                onToggleHideFolderPath = onToggleHideFolderPath,
-                                onTapRow = { k, v -> copyTextToClipboard(context, k, v) },
-                                onLongPressRow = { k, v -> copyChoiceRow = k to v }
-                            )
-                        }
-                    }
-                } else {
-                    if (allKept) {
-                        item(key = "no_change_warn") {
-                            val warnBg = if (darkTheme) CategoryColors.WarnDarkBg else CategoryColors.WarnLightBg
-                            val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = warnBg,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.no_change_hint),
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 18.sp,
-                                    color = warnFg,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                when (subTab) {
+                    0 -> {
+                        val cards = buildMediaInfoCards(
+                            context = context,
+                            info = info,
+                            darkTheme = darkTheme,
+                            generalTitle = context.getString(R.string.label_general),
+                            chaptersTitle = context.getString(R.string.label_chapters)
+                        )
+                        cards.forEachIndexed { idx, card ->
+                            item(key = "mi_${idx}_${card.title}") {
+                                SpecSectionBlock(
+                                    card = card,
+                                    showHidePathToggle = idx == 0,
+                                    hideFolderPath = hideFolderPath,
+                                    onToggleHideFolderPath = onToggleHideFolderPath,
+                                    onTapRow = { k, v -> copyTextToClipboard(context, k, v) },
+                                    onLongPressRow = { k, v -> copyChoiceRow = k to v }
                                 )
                             }
                         }
                     }
 
-                    val groups = listOf(
-                        Triple(
-                            FfiTrackKind.VIDEO,
-                            R.string.label_video,
-                            if (darkTheme) CategoryColors.VideoDarkFg else CategoryColors.VideoLightFg
-                        ),
-                        Triple(
-                            FfiTrackKind.AUDIO,
-                            R.string.label_audio,
-                            if (darkTheme) CategoryColors.AudioDarkFg else CategoryColors.AudioLightFg
-                        ),
-                        Triple(
-                            FfiTrackKind.SUBTITLE,
-                            R.string.label_subtitles,
-                            if (darkTheme) CategoryColors.SubDarkFg else CategoryColors.SubLightFg
-                        )
-                    )
+                    1 -> {
+                        // Compact synced Output Container (Remux) bar inside Track Manager
+                        if (remuxCompat != null) {
+                            item(key = "tm_remux_strip") {
+                                TrackManagerRemuxStrip(
+                                    darkTheme = darkTheme,
+                                    sourceExt = sourceExt,
+                                    selectedTarget = session.targetContainer,
+                                    hasVideoKept = selectableTracks.any {
+                                        it.kind == FfiTrackKind.VIDEO && it.streamIndex in session.selectedTrackIndices
+                                    },
+                                    compat = remuxCompat,
+                                    onSelectTarget = onSelectTargetContainer,
+                                    onExcludeIncompatible = onExcludeIncompatibleTracks
+                                )
+                            }
+                        }
 
-                    groups.forEach { (kind, labelRes, dotColor) ->
-                        val groupTracks = selectableTracks.filter { it.kind == kind }
-                        if (groupTracks.isNotEmpty()) {
-                            item(key = "tg_${kind.name}") {
-                                TrackGroupCard(
-                                    title = stringResource(labelRes),
-                                    dotColor = dotColor,
-                                    tracks = groupTracks,
+                        if (allKept && isSameAsSource) {
+                            item(key = "no_change_warn") {
+                                val warnBg = if (darkTheme) CategoryColors.WarnDarkBg else CategoryColors.WarnLightBg
+                                val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = warnBg,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.no_change_hint),
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 18.sp,
+                                        color = warnFg,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        val groups = listOf(
+                            Triple(
+                                FfiTrackKind.VIDEO,
+                                R.string.label_video,
+                                if (darkTheme) CategoryColors.VideoDarkFg else CategoryColors.VideoLightFg
+                            ),
+                            Triple(
+                                FfiTrackKind.AUDIO,
+                                R.string.label_audio,
+                                if (darkTheme) CategoryColors.AudioDarkFg else CategoryColors.AudioLightFg
+                            ),
+                            Triple(
+                                FfiTrackKind.SUBTITLE,
+                                R.string.label_subtitles,
+                                if (darkTheme) CategoryColors.SubDarkFg else CategoryColors.SubLightFg
+                            )
+                        )
+
+                        groups.forEach { (kind, labelRes, dotColor) ->
+                            val groupTracks = selectableTracks.filter { it.kind == kind }
+                            if (groupTracks.isNotEmpty()) {
+                                item(key = "tg_${kind.name}") {
+                                    TrackGroupCard(
+                                        title = stringResource(labelRes),
+                                        dotColor = dotColor,
+                                        darkTheme = darkTheme,
+                                        effExt = effExt,
+                                        tracks = groupTracks,
+                                        selectedIndices = session.selectedTrackIndices,
+                                        incompatibleIndices = incompatibleSet,
+                                        onToggleTrack = onToggleTrack,
+                                        onExtractTrack = onExtractTrack
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        // Dedicated Remux Tab (Target container cards + Stream compatibility matrix)
+                        if (remuxCompat != null) {
+                            item(key = "remux_hero") {
+                                RemuxTargetHeroCard(
+                                    isTablet = isTablet,
+                                    darkTheme = darkTheme,
+                                    sourceExt = sourceExt,
+                                    allKept = allKept,
+                                    compat = remuxCompat,
+                                    onSelectTarget = onSelectTargetContainer,
+                                    onExcludeIncompatible = onExcludeIncompatibleTracks,
+                                    onOpenTrackManager = { onSelectSubTab(1) }
+                                )
+                            }
+                            item(key = "remux_matrix") {
+                                StreamCompatibilityMatrixCard(
+                                    darkTheme = darkTheme,
+                                    tracks = selectableTracks,
                                     selectedIndices = session.selectedTrackIndices,
-                                    onToggleTrack = onToggleTrack,
-                                    onExtractTrack = onExtractTrack
+                                    compat = remuxCompat,
+                                    anyExcluded = !allKept,
+                                    onRestoreAll = onRestoreAllTracks,
+                                    onOpenTrackManager = { onSelectSubTab(1) }
                                 )
                             }
                         }
@@ -280,8 +358,39 @@ fun WorkspaceScreen(
             }
         }
 
-        // 4. Floating Pill Save Action Bar (Track Manager Tab Only)
-        if (subTab == 1) {
+        // 4. Floating Pill Save Action Bar (Track Manager & Remux Tabs)
+        if (hasFloatingBar) {
+            val incompatCount = incompatibleSet.size
+            val isRemuxTab = subTab == 2
+            val needsNewContainer = isRemuxTab && isSameAsSource && allKept
+            val canSave = keptCount > 0 && incompatCount == 0 && !needsNewContainer
+            val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
+
+            val summaryText = when {
+                keptCount == 0 -> stringResource(R.string.select_at_least_one)
+                incompatCount > 0 -> stringResource(
+                    R.string.remux_bar_blocked_fmt,
+                    incompatCount,
+                    effExt.uppercase()
+                )
+                needsNewContainer -> stringResource(R.string.remux_bar_pick)
+                !isSameAsSource && sourceExt.isNotBlank() ->
+                    "${sourceExt.uppercase()} → ${effExt.uppercase()} · $keptCount/${selectableTracks.size}"
+                else -> "$keptCount / ${selectableTracks.size} · ${effExt.uppercase()}"
+            }
+
+            val summaryColor = when {
+                incompatCount > 0 -> warnFg
+                canSave -> MaterialTheme.colorScheme.onSurface
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+
+            val ctaRes = if (isRemuxTab || !isSameAsSource) {
+                R.string.remux_save_btn
+            } else {
+                R.string.save_new_file
+            }
+
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -314,21 +423,11 @@ fun WorkspaceScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        val extLabel = remuxPreviewPlan?.extension?.uppercase() ?: "—"
-                        val summaryText = if (keptCount > 0) {
-                            "$keptCount / ${selectableTracks.size} · $extLabel"
-                        } else {
-                            stringResource(R.string.select_at_least_one)
-                        }
                         Text(
                             text = summaryText,
                             fontSize = 13.sp,
-                            fontWeight = if (keptCount > 0) FontWeight.Medium else FontWeight.Normal,
-                            color = if (keptCount > 0) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            fontWeight = if (canSave || incompatCount > 0) FontWeight.Medium else FontWeight.Normal,
+                            color = summaryColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
@@ -337,13 +436,13 @@ fun WorkspaceScreen(
                         )
                         Button(
                             onClick = onSaveRemux,
-                            enabled = keptCount > 0,
+                            enabled = canSave,
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                             modifier = Modifier.height(38.dp)
                         ) {
                             Text(
-                                text = "${stringResource(R.string.save_new_file)} →",
+                                text = "${stringResource(ctaRes)} →",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1
@@ -353,6 +452,672 @@ fun WorkspaceScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun compatDotColor(status: FfiContainerCompatStatus): Color = when (status) {
+    FfiContainerCompatStatus.COMPATIBLE -> Color(0xFF10B981)
+    FfiContainerCompatStatus.PARTIAL -> Color(0xFFF59E0B)
+    FfiContainerCompatStatus.BLOCKED -> Color(0xFFEF4444)
+}
+
+@Composable
+private fun containerDescription(containerId: String, isAudioOnly: Boolean): String = when (containerId.lowercase()) {
+    "mkv" -> stringResource(R.string.desc_mkv)
+    "mp4" -> stringResource(R.string.desc_mp4)
+    "mov" -> stringResource(R.string.desc_mov)
+    "webm" -> stringResource(if (isAudioOnly) R.string.desc_webm_audio else R.string.desc_webm)
+    "mka" -> stringResource(R.string.desc_mka)
+    "m4a" -> stringResource(R.string.desc_m4a)
+    else -> ""
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TrackManagerRemuxStrip(
+    darkTheme: Boolean,
+    sourceExt: String,
+    selectedTarget: String?,
+    hasVideoKept: Boolean,
+    compat: FfiRemuxCompatibility,
+    onSelectTarget: (String?) -> Unit,
+    onExcludeIncompatible: () -> Unit
+) {
+    val autoLabel = if (hasVideoKept && sourceExt.isNotBlank()) {
+        stringResource(R.string.original_container_fmt, sourceExt.uppercase())
+    } else {
+        stringResource(R.string.auto_optimal_label)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.output_container_label),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "${sourceExt.uppercase().ifBlank { "—" }} → ${compat.effectiveContainer.uppercase()}",
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                FormatChoicePill(
+                    label = autoLabel,
+                    selected = selectedTarget == null,
+                    dotColor = null,
+                    onClick = { onSelectTarget(null) }
+                )
+                compat.options
+                    .filterNot { hasVideoKept && it.containerId.equals(sourceExt, ignoreCase = true) }
+                    .forEach { opt ->
+                        val isSel = selectedTarget?.equals(opt.containerId, ignoreCase = true) == true
+                        FormatChoicePill(
+                            label = opt.label,
+                            selected = isSel,
+                            dotColor = compatDotColor(opt.status),
+                            onClick = { onSelectTarget(opt.containerId) }
+                        )
+                    }
+            }
+
+            if (compat.incompatibleIndices.isNotEmpty()) {
+                CompatStatusBanner(
+                    darkTheme = darkTheme,
+                    compat = compat,
+                    showTrackManagerLink = false,
+                    onExcludeIncompatible = onExcludeIncompatible,
+                    onOpenTrackManager = {}
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormatChoicePill(
+    label: String,
+    selected: Boolean,
+    dotColor: Color?,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        ),
+        modifier = Modifier.height(32.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 13.dp)
+        ) {
+            if (dotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+            }
+            Text(
+                text = label,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompatStatusBanner(
+    darkTheme: Boolean,
+    compat: FfiRemuxCompatibility,
+    showTrackManagerLink: Boolean,
+    onExcludeIncompatible: () -> Unit,
+    onOpenTrackManager: () -> Unit
+) {
+    val isBlocked = compat.status == FfiContainerCompatStatus.BLOCKED
+    val warnBg = if (darkTheme) CategoryColors.WarnDarkBg else CategoryColors.WarnLightBg
+    val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
+    val bg = if (isBlocked) MaterialTheme.colorScheme.errorContainer else warnBg
+    val fg = if (isBlocked) MaterialTheme.colorScheme.onErrorContainer else warnFg
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = if (isBlocked) {
+                    stringResource(R.string.incompat_all_banner_fmt, compat.effectiveContainer.uppercase())
+                } else {
+                    stringResource(
+                        R.string.incompat_banner_fmt,
+                        compat.incompatibleIndices.size,
+                        compat.effectiveContainer.uppercase()
+                    )
+                },
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+                color = fg
+            )
+            if (!isBlocked) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = onExcludeIncompatible,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.exclude_incompat_fmt,
+                                compat.incompatibleIndices.size
+                            ),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                    if (showTrackManagerLink) {
+                        OutlinedButton(
+                            onClick = onOpenTrackManager,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.edit_in_track_manager),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemuxTargetHeroCard(
+    isTablet: Boolean,
+    darkTheme: Boolean,
+    sourceExt: String,
+    allKept: Boolean,
+    compat: FfiRemuxCompatibility,
+    onSelectTarget: (String?) -> Unit,
+    onExcludeIncompatible: () -> Unit,
+    onOpenTrackManager: () -> Unit
+) {
+    val okBg = if (darkTheme) CategoryColors.SuccessDarkBg else CategoryColors.SuccessLightBg
+    val okFg = if (darkTheme) CategoryColors.SuccessDarkFg else CategoryColors.SuccessLightFg
+    val isAudioOnly = compat.options.none { it.containerId == "mkv" }
+    val cols = if (isTablet && compat.options.size >= 4) 4 else if (isTablet) compat.options.size.coerceAtLeast(2) else 2
+    val rows = compat.options.chunked(cols)
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.target_container_title),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.target_container_hint),
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Text(
+                            text = ".${sourceExt.uppercase().ifBlank { "—" }}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                        )
+                    }
+                    Text(
+                        text = "→",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ) {
+                        Text(
+                            text = ".${compat.effectiveContainer.uppercase()}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                rows.forEach { rowOpts ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowOpts.forEach { opt ->
+                            val isSelected = compat.effectiveContainer.equals(opt.containerId, ignoreCase = true)
+                            ContainerOptionCard(
+                                option = opt,
+                                description = containerDescription(opt.containerId, isAudioOnly),
+                                selected = isSelected,
+                                onClick = {
+                                    if (opt.containerId.equals(sourceExt, ignoreCase = true)) {
+                                        onSelectTarget(null)
+                                    } else {
+                                        onSelectTarget(opt.containerId)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(cols - rowOpts.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            when {
+                compat.isSameAsSource && allKept -> {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.remux_same_hint),
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
+                        )
+                    }
+                }
+                compat.incompatibleIndices.isNotEmpty() -> {
+                    CompatStatusBanner(
+                        darkTheme = darkTheme,
+                        compat = compat,
+                        showTrackManagerLink = true,
+                        onExcludeIncompatible = onExcludeIncompatible,
+                        onOpenTrackManager = onOpenTrackManager
+                    )
+                }
+                else -> {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = okBg,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.remux_ready_banner_fmt,
+                                sourceExt.uppercase().ifBlank { "—" },
+                                compat.effectiveContainer.uppercase()
+                            ),
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = okFg,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContainerOptionCard(
+    option: FfiContainerOption,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val statusText = when (option.status) {
+        FfiContainerCompatStatus.COMPATIBLE -> stringResource(R.string.compat_ok)
+        FfiContainerCompatStatus.PARTIAL -> stringResource(
+            R.string.compat_partial_fmt,
+            option.incompatibleIndices.size
+        )
+        FfiContainerCompatStatus.BLOCKED -> stringResource(R.string.compat_blocked)
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.background,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outline
+        ),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 13.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = ".${option.label}",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(compatDotColor(option.status))
+                    )
+                    Text(
+                        text = statusText,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Text(
+                text = description,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun StreamCompatibilityMatrixCard(
+    darkTheme: Boolean,
+    tracks: List<FfiTrackInfo>,
+    selectedIndices: Set<Int>,
+    compat: FfiRemuxCompatibility,
+    anyExcluded: Boolean,
+    onRestoreAll: () -> Unit,
+    onOpenTrackManager: () -> Unit
+) {
+    val okBg = if (darkTheme) CategoryColors.SuccessDarkBg else CategoryColors.SuccessLightBg
+    val okFg = if (darkTheme) CategoryColors.SuccessDarkFg else CategoryColors.SuccessLightFg
+    val warnBg = if (darkTheme) CategoryColors.WarnDarkBg else CategoryColors.WarnLightBg
+    val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
+    val incompatSet = remember(compat) { compat.incompatibleIndices.toSet() }
+    val effUpper = compat.effectiveContainer.uppercase()
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.stream_compat_title),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (anyExcluded) {
+                    Surface(
+                        onClick = onRestoreAll,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.restore_all_tracks),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = onOpenTrackManager,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.edit_in_track_manager),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                tracks.forEachIndexed { idx, track ->
+                    val kept = track.streamIndex in selectedIndices
+                    val isIncompat = kept && track.streamIndex in incompatSet
+                    val dotColor = when (track.kind) {
+                        FfiTrackKind.VIDEO -> if (darkTheme) CategoryColors.VideoDarkFg else CategoryColors.VideoLightFg
+                        FfiTrackKind.AUDIO -> if (darkTheme) CategoryColors.AudioDarkFg else CategoryColors.AudioLightFg
+                        else -> if (darkTheme) CategoryColors.SubDarkFg else CategoryColors.SubLightFg
+                    }
+                    val displayTitle = track.title.ifBlank {
+                        when (track.kind) {
+                            FfiTrackKind.VIDEO -> "Video #${track.streamIndex}"
+                            FfiTrackKind.AUDIO -> "Audio #${track.streamIndex}"
+                            FfiTrackKind.SUBTITLE -> "Subtitle #${track.streamIndex}"
+                            else -> "Track #${track.streamIndex}"
+                        }
+                    }
+                    val langPart = track.language
+                        .takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }
+                        ?.uppercase()
+                    val subLine = listOfNotNull(
+                        track.codecName.uppercase(),
+                        langPart,
+                        buildTrackDetailLine(track).takeIf { it.isNotBlank() }
+                    ).joinToString(" · ")
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 58.dp)
+                            .alpha(if (kept) 1f else 0.45f)
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                                Text(
+                                    text = displayTitle,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Text(
+                                text = subLine,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        when {
+                            !kept -> {
+                                TrackMiniTag(stringResource(R.string.compat_excluded))
+                            }
+                            !isIncompat -> {
+                                StatusBadgePill(
+                                    text = "${stringResource(R.string.compat_ok)} ✓",
+                                    bg = okBg,
+                                    fg = okFg
+                                )
+                            }
+                            else -> {
+                                val isFatalVideo = compat.status == FfiContainerCompatStatus.BLOCKED &&
+                                    track.kind == FfiTrackKind.VIDEO
+                                StatusBadgePill(
+                                    text = stringResource(R.string.incompat_tag_fmt, effUpper),
+                                    bg = if (isFatalVideo) MaterialTheme.colorScheme.errorContainer else warnBg,
+                                    fg = if (isFatalVideo) MaterialTheme.colorScheme.onErrorContainer else warnFg
+                                )
+                            }
+                        }
+                    }
+
+                    if (idx < tracks.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusBadgePill(text: String, bg: Color, fg: Color) {
+    Surface(
+        shape = CircleShape,
+        color = bg
+    ) {
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+        )
     }
 }
 
@@ -541,11 +1306,13 @@ private fun StatCell(label: String, value: String, modifier: Modifier = Modifier
 
 @Composable
 private fun WorkspaceSubTabs(
+    isTablet: Boolean,
     subTab: Int,
     onSelectSubTab: (Int) -> Unit
 ) {
     Row(
         modifier = Modifier
+            .horizontalScroll(rememberScrollState())
             .height(38.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -557,12 +1324,20 @@ private fun WorkspaceSubTabs(
         SubTabPill(
             label = stringResource(R.string.tab_mediainfo),
             selected = subTab == 0,
+            compact = !isTablet,
             onClick = { onSelectSubTab(0) }
         )
         SubTabPill(
-            label = stringResource(R.string.tab_track_manager),
+            label = stringResource(if (isTablet) R.string.tab_track_manager else R.string.tab_track_short),
             selected = subTab == 1,
+            compact = !isTablet,
             onClick = { onSelectSubTab(1) }
+        )
+        SubTabPill(
+            label = stringResource(R.string.tab_remux),
+            selected = subTab == 2,
+            compact = !isTablet,
+            onClick = { onSelectSubTab(2) }
         )
     }
 }
@@ -571,6 +1346,7 @@ private fun WorkspaceSubTabs(
 private fun SubTabPill(
     label: String,
     selected: Boolean,
+    compact: Boolean,
     onClick: () -> Unit
 ) {
     Surface(
@@ -582,11 +1358,11 @@ private fun SubTabPill(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 16.dp)
+            modifier = Modifier.padding(horizontal = if (compact) 13.dp else 16.dp)
         ) {
             Text(
                 text = label,
-                fontSize = 13.5.sp,
+                fontSize = if (compact) 13.sp else 13.5.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1
             )
@@ -732,11 +1508,17 @@ private fun SpecSectionBlock(
 private fun TrackGroupCard(
     title: String,
     dotColor: Color,
+    darkTheme: Boolean,
+    effExt: String,
     tracks: List<FfiTrackInfo>,
     selectedIndices: Set<Int>,
+    incompatibleIndices: Set<Int>,
     onToggleTrack: (Int) -> Unit,
     onExtractTrack: (FfiTrackInfo) -> Unit
 ) {
+    val warnBg = if (darkTheme) CategoryColors.WarnDarkBg else CategoryColors.WarnLightBg
+    val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -766,6 +1548,7 @@ private fun TrackGroupCard(
             Column(modifier = Modifier.fillMaxWidth()) {
                 tracks.forEachIndexed { idx, track ->
                     val kept = track.streamIndex in selectedIndices
+                    val isIncompat = kept && track.streamIndex in incompatibleIndices
                     val displayTitle = track.title.ifBlank {
                         when (track.kind) {
                             FfiTrackKind.VIDEO -> "Video #${track.streamIndex}"
@@ -837,6 +1620,13 @@ private fun TrackGroupCard(
                                 if (track.isForced) TrackMiniTag("Forced")
                                 if (track.kind == FfiTrackKind.SUBTITLE) {
                                     TrackMiniTag(if (track.isBitmapSubtitle) "IMAGE" else "TEXT")
+                                }
+                                if (isIncompat) {
+                                    StatusBadgePill(
+                                        text = stringResource(R.string.incompat_tag_fmt, effExt.uppercase()),
+                                        bg = warnBg,
+                                        fg = warnFg
+                                    )
                                 }
                             }
                             if (detailLine.isNotBlank()) {

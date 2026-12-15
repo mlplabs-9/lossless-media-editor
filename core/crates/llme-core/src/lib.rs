@@ -10,11 +10,12 @@ pub use engine::{inspect_path, remux_path};
 pub use error::LlmeError;
 pub use format::{format_bitrate, format_bytes, format_duration, format_mediainfo_report};
 pub use model::{
-    CancelToken, DuplicatePlan, MediaInfo, OutputFolder, OutputPlan, ProgressUpdate, RemuxStats,
-    TrackInfo, TrackKind,
+    CancelToken, ContainerCompatStatus, ContainerOption, DuplicatePlan, MediaInfo, OutputFolder,
+    OutputPlan, ProgressUpdate, RemuxCompatibility, RemuxStats, TrackInfo, TrackKind,
 };
 pub use naming::{
-    plan_extract_output, plan_remux_output, resolve_duplicate_name, sanitize_filename,
+    evaluate_remux_compatibility, is_track_compatible_with_container, plan_extract_output,
+    plan_remux_output, plan_remux_output_with_target, resolve_duplicate_name, sanitize_filename,
 };
 
 #[cfg(test)]
@@ -411,5 +412,67 @@ mod tests {
         let hidden = format_mediainfo_report(&info, Some("/sdcard/Private/demo.mkv"), true);
         assert!(!hidden.contains("/sdcard/Private/demo.mkv"));
         assert!(hidden.contains("demo.mkv"));
+    }
+
+    #[test]
+    fn remux_compatibility_matrix_detects_incompatible_streams() {
+        let mk_track = |idx: i32, kind: TrackKind, codec: &str| TrackInfo {
+            stream_index: idx,
+            kind,
+            codec_name: codec.to_string(),
+            codec_long_name: codec.to_string(),
+            language: "eng".to_string(),
+            title: String::new(),
+            bitrate: 1000,
+            is_default: idx == 0,
+            is_forced: false,
+            is_attached_pic: false,
+            width: if kind == TrackKind::Video { 1920 } else { 0 },
+            height: if kind == TrackKind::Video { 1080 } else { 0 },
+            sar_num: 1,
+            sar_den: 1,
+            fps: if kind == TrackKind::Video { 24.0 } else { 0.0 },
+            bit_depth: if kind == TrackKind::Video { 8 } else { 0 },
+            hdr_type: String::new(),
+            rotation: 0,
+            channels: if kind == TrackKind::Audio { 2 } else { 0 },
+            channel_layout: String::new(),
+            sample_rate: if kind == TrackKind::Audio { 48000 } else { 0 },
+            is_bitmap_subtitle: false,
+        };
+
+        let info = MediaInfo {
+            file_name: "movie.mkv".to_string(),
+            format_name: "matroska,webm".to_string(),
+            format_long_name: "Matroska".to_string(),
+            duration_us: 10_000_000,
+            file_size: 1024 * 1024,
+            overall_bitrate: 800_000,
+            chapter_count: 0,
+            attachment_count: 0,
+            tracks: vec![
+                mk_track(0, TrackKind::Video, "hevc"),
+                mk_track(1, TrackKind::Audio, "aac"),
+                mk_track(2, TrackKind::Audio, "truehd"),
+                mk_track(3, TrackKind::Subtitle, "subrip"),
+            ],
+        };
+
+        // All tracks -> MP4 should flag TrueHD (#2) and SubRip (#3) as Partial
+        let mp4_all = evaluate_remux_compatibility(&info, &[0, 1, 2, 3], Some("mp4"));
+        assert_eq!(mp4_all.effective_container, "mp4");
+        assert_eq!(mp4_all.effective_muxer_format, "mp4");
+        assert!(!mp4_all.is_same_as_source);
+        assert_eq!(mp4_all.status, ContainerCompatStatus::Partial);
+        assert_eq!(mp4_all.incompatible_indices, vec![2, 3]);
+
+        // Excluding #2 and #3 -> MP4 becomes fully Compatible
+        let mp4_clean = evaluate_remux_compatibility(&info, &[0, 1], Some("mp4"));
+        assert_eq!(mp4_clean.status, ContainerCompatStatus::Compatible);
+        assert!(mp4_clean.incompatible_indices.is_empty());
+
+        // WebM blocks HEVC video completely
+        let webm_eval = evaluate_remux_compatibility(&info, &[0, 1], Some("webm"));
+        assert_eq!(webm_eval.status, ContainerCompatStatus::Blocked);
     }
 }

@@ -112,6 +112,7 @@ pub struct ContainerOption {
     pub muxer_format: String,
     pub status: ContainerCompatStatus,
     pub incompatible_indices: Vec<i32>,
+    pub incompatible_external_positions: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +122,7 @@ pub struct RemuxCompatibility {
     pub is_same_as_source: bool,
     pub status: ContainerCompatStatus,
     pub incompatible_indices: Vec<i32>,
+    pub incompatible_external_positions: Vec<u32>,
     pub options: Vec<ContainerOption>,
 }
 
@@ -164,4 +166,23 @@ impl CancelToken {
     pub(crate) fn as_ptr(&self) -> *const i32 {
         self.flag.as_ptr() as *const i32
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternalTrackMuxSpec {
+    pub stream_index: i32,
+    pub delay_ms: i64,
+    pub ts_scale: f64,
+    pub clamp_duration_us: i64,
+    pub title: Option<String>,
+    pub language: Option<String>,
+    pub set_default: Option<bool>,
+    pub set_forced: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternalSourceMuxInput {
+    pub input_fd: i32,
+    pub input_hint: String,
+    pub tracks: Vec<ExternalTrackMuxSpec>,
 }

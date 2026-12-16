@@ -12,8 +12,8 @@ android {
         applicationId = "com.llme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.3.0-alpha.1"
+        versionCode = 21
+        versionName = "0.4.0-alpha.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

@@ -12,6 +12,7 @@
 
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/time.h>
 #include <libavutil/avutil.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
@@ -481,14 +482,50 @@ static void decide_video_ts_mode(StreamTsState *s) {
     }
 }
 
+typedef struct {
+    int64_t total_duration_us;
+    int64_t base_start_us;
+    int64_t total_input_bytes;
+    double max_pct;
+    int64_t last_emit_ms;
+} ProgressTracker;
+
+static void maybe_emit_progress(
+    ProgressTracker *prog,
+    int64_t pkt_time_us,
+    uint64_t total_read_bytes,
+    uint64_t out_bytes_written,
+    uint64_t packets_copied,
+    LlmeProgressFn progress_cb,
+    void *user_data,
+    int force_first
+) {
+    if (!progress_cb || !prog) return;
+    int64_t now_ms = av_gettime_relative() / 1000;
+    if (!force_first && (now_ms - prog->last_emit_ms) < 33) return;
+
+    double pct = prog->max_pct;
+    if (prog->total_duration_us > 0 && pkt_time_us != AV_NOPTS_VALUE) {
+        int64_t rel_us = pkt_time_us - prog->base_start_us;
+        if (rel_us < 0) rel_us = 0;
+        pct = ((double)rel_us / (double)prog->total_duration_us) * 100.0;
+    } else if (prog->total_input_bytes > 0) {
+        pct = ((double)total_read_bytes / (double)prog->total_input_bytes) * 100.0;
+    }
+
+    if (pct < prog->max_pct) pct = prog->max_pct;
+    if (pct > 99.5) pct = 99.5;
+    prog->max_pct = pct;
+    prog->last_emit_ms = now_ms;
+    progress_cb(user_data, pct, out_bytes_written, packets_copied);
+}
+
 static int32_t write_packet_guarded(
-    AVFormatContext *in_ctx,
     AVFormatContext *out_ctx,
     StreamTsState *ts,
     AVPacket *pkt,
-    int64_t raw_pts,
-    int64_t in_size,
-    const FdIoCtx *in_io,
+    ProgressTracker *prog,
+    uint64_t total_read_bytes,
     const FdIoCtx *out_io,
     const volatile int32_t *cancel_flag,
     LlmeProgressFn progress_cb,
@@ -519,6 +556,8 @@ static int32_t write_packet_guarded(
     ts->last_dts = pkt->dts;
     ts->has_last_dts = 1;
 
+    int64_t pkt_time_us = av_rescale_q(pkt->dts, ts->out_tb, (AVRational){1, 1000000});
+
     g_last_av_err[0] = '\0';
     int ret = av_interleaved_write_frame(out_ctx, pkt);
     if (ret < 0) {
@@ -535,27 +574,18 @@ static int32_t write_packet_guarded(
     }
 
     (*packets_copied)++;
-    if (progress_cb && (*packets_copied % 128 == 0)) {
-        double pct = 0.0;
-        if (in_ctx->duration > 0 && raw_pts != AV_NOPTS_VALUE && raw_pts >= 0) {
-            double t_us = (double)av_rescale_q(raw_pts, ts->in_tb, (AVRational){1, 1000000});
-            pct = (t_us / (double)in_ctx->duration) * 100.0;
-        } else if (in_size > 0) {
-            pct = ((double)in_io->bytes_transferred / (double)in_size) * 100.0;
-        }
-        if (pct < 0.0) pct = 0.0;
-        if (pct > 99.5) pct = 99.5;
-        progress_cb(user_data, pct, out_io->bytes_transferred, *packets_copied);
-    }
+    maybe_emit_progress(
+        prog, pkt_time_us, total_read_bytes, out_io->bytes_transferred,
+        *packets_copied, progress_cb, user_data, (*packets_copied == 1 || (*packets_copied % 256 == 0))
+    );
     return LLME_OK;
 }
 
 static int32_t pop_and_write_one_video(
-    AVFormatContext *in_ctx,
     AVFormatContext *out_ctx,
     StreamTsState *ts,
-    int64_t in_size,
-    const FdIoCtx *in_io,
+    ProgressTracker *prog,
+    uint64_t total_read_bytes,
     const FdIoCtx *out_io,
     const volatile int32_t *cancel_flag,
     LlmeProgressFn progress_cb,
@@ -566,7 +596,6 @@ static int32_t pop_and_write_one_video(
 ) {
     if (ts->q_len <= 0) return LLME_OK;
     AVPacket *p = ts->q[0];
-    int64_t raw_pts = ts->q_raw_pts[0];
     ts->q_len--;
     if (ts->q_len > 0) {
         memmove(&ts->q[0], &ts->q[1], (size_t)ts->q_len * sizeof(AVPacket *));
@@ -581,7 +610,7 @@ static int32_t pop_and_write_one_video(
     }
 
     int32_t rc = write_packet_guarded(
-        in_ctx, out_ctx, ts, p, raw_pts, in_size, in_io, out_io,
+        out_ctx, ts, p, prog, total_read_bytes, out_io,
         cancel_flag, progress_cb, user_data, packets_copied, err_buf, err_buf_len
     );
     av_packet_free(&p);
@@ -773,6 +802,12 @@ int32_t llme_remux_fd(
         goto cleanup_out_avio;
     }
 
+    ProgressTracker prog;
+    memset(&prog, 0, sizeof(prog));
+    prog.total_duration_us = (in_ctx->duration > 0) ? in_ctx->duration : 0;
+    prog.base_start_us = (in_ctx->start_time != AV_NOPTS_VALUE && in_ctx->start_time > 0) ? in_ctx->start_time : 0;
+    prog.total_input_bytes = in_size;
+
     uint64_t packets_copied = 0;
     while (1) {
         if (cancel_flag && *cancel_flag) {
@@ -800,6 +835,16 @@ int32_t llme_remux_fd(
         int mapped = (pkt->stream_index >= 0 && (unsigned int)pkt->stream_index < in_ctx->nb_streams)
             ? stream_map[pkt->stream_index] : -1;
         if (mapped < 0) {
+            if (progress_cb && pkt->stream_index >= 0 && (unsigned int)pkt->stream_index < in_ctx->nb_streams) {
+                int64_t sk_ts = (pkt->dts != AV_NOPTS_VALUE) ? pkt->dts : pkt->pts;
+                int64_t sk_us = (sk_ts != AV_NOPTS_VALUE)
+                    ? av_rescale_q(sk_ts, in_ctx->streams[pkt->stream_index]->time_base, (AVRational){1, 1000000})
+                    : AV_NOPTS_VALUE;
+                maybe_emit_progress(
+                    &prog, sk_us, in_io.bytes_transferred, out_io.bytes_transferred,
+                    packets_copied, progress_cb, user_data, 0
+                );
+            }
             av_packet_unref(pkt);
             continue;
         }
@@ -844,14 +889,14 @@ int32_t llme_remux_fd(
             if (ts->q_len >= LLME_REORDER_CAP) {
                 if (!ts->mode_decided) decide_video_ts_mode(ts);
                 rc = pop_and_write_one_video(
-                    in_ctx, out_ctx, ts, in_size, &in_io, &out_io,
+                    out_ctx, ts, &prog, in_io.bytes_transferred, &out_io,
                     cancel_flag, progress_cb, user_data, &packets_copied, err_buf, err_buf_len
                 );
                 if (rc != LLME_OK) break;
             }
         } else {
             rc = write_packet_guarded(
-                in_ctx, out_ctx, ts, pkt, raw_pts, in_size, &in_io, &out_io,
+                out_ctx, ts, pkt, &prog, in_io.bytes_transferred, &out_io,
                 cancel_flag, progress_cb, user_data, &packets_copied, err_buf, err_buf_len
             );
             av_packet_unref(pkt);
@@ -874,7 +919,7 @@ int32_t llme_remux_fd(
                     break;
                 }
                 rc = pop_and_write_one_video(
-                    in_ctx, out_ctx, ts, in_size, &in_io, &out_io,
+                    out_ctx, ts, &prog, in_io.bytes_transferred, &out_io,
                     cancel_flag, progress_cb, user_data, &packets_copied, err_buf, err_buf_len
                 );
             }
@@ -923,6 +968,651 @@ cleanup:
     free(stream_map);
     free(tx3g_to_srt);
     close_input_fd(&in_ctx, &in_avio);
+    return rc;
+}
+
+
+typedef struct {
+    int64_t delay_ms;
+    double ts_scale;
+    int64_t clamp_duration_us;
+    uint8_t is_external;
+    uint8_t tx3g_to_srt;
+} MuxStreamCfg;
+
+typedef struct {
+    AVFormatContext *ctx;
+    AVIOContext *avio;
+    FdIoCtx io;
+    int64_t file_size;
+    int *stream_map;
+    uint8_t *stream_clamped;
+    int active_tracks;
+    int clamped_tracks;
+    AVPacket *peek_pkt;
+    int64_t peek_raw_pts;
+    int64_t peek_dts_us;
+    int has_peek;
+    int eof;
+} MuxInputSource;
+
+static uint64_t sum_source_read_bytes(const MuxInputSource *sources, int32_t num_sources) {
+    uint64_t sum = 0;
+    for (int32_t i = 0; i < num_sources; i++) sum += sources[i].io.bytes_transferred;
+    return sum;
+}
+
+static int64_t llme_round_i64(double x) {
+    return (x >= 0.0) ? (int64_t)(x + 0.5) : (int64_t)(x - 0.5);
+}
+
+static int llme_scale_active(double s) {
+    if (s <= 0.0) return 0;
+    double d = s - 1.0;
+    if (d < 0.0) d = -d;
+    return d > 1e-6;
+}
+
+static int32_t mux_fill_peek(
+    MuxInputSource *src,
+    AVFormatContext *out_ctx,
+    const StreamTsState *ts_states,
+    const MuxStreamCfg *stream_cfgs,
+    const volatile int32_t *cancel_flag,
+    char *err_buf,
+    size_t err_buf_len
+) {
+    if (src->eof || src->has_peek) return LLME_OK;
+
+    while (1) {
+        if (cancel_flag && *cancel_flag) {
+            copy_str(err_buf, err_buf_len, "Operation cancelled by user");
+            return LLME_ERR_CANCELLED;
+        }
+
+        av_packet_unref(src->peek_pkt);
+        int ret = av_read_frame(src->ctx, src->peek_pkt);
+        if (ret == AVERROR_EOF) {
+            src->eof = 1;
+            return LLME_OK;
+        }
+        if (ret < 0) {
+            if (cancel_flag && *cancel_flag) {
+                copy_str(err_buf, err_buf_len, "Operation cancelled by user");
+                return LLME_ERR_CANCELLED;
+            }
+            set_av_err(err_buf, err_buf_len, "Read error during stream copy", ret);
+            return LLME_ERR_IO;
+        }
+
+        int in_idx = src->peek_pkt->stream_index;
+        int mapped = (in_idx >= 0 && (unsigned int)in_idx < src->ctx->nb_streams)
+            ? src->stream_map[in_idx] : -1;
+        if (mapped < 0) {
+            continue;
+        }
+
+        AVStream *in_st = src->ctx->streams[in_idx];
+        AVStream *out_st = out_ctx->streams[mapped];
+        const StreamTsState *ts = &ts_states[mapped];
+        const MuxStreamCfg *cfg = &stream_cfgs[mapped];
+        AVPacket *pkt = src->peek_pkt;
+
+        if (cfg->tx3g_to_srt && pkt->size >= 2) {
+            int txt_len = ((int)pkt->data[0] << 8) | (int)pkt->data[1];
+            if (txt_len > pkt->size - 2) txt_len = pkt->size - 2;
+            memmove(pkt->data, pkt->data + 2, (size_t)txt_len);
+            pkt->size = txt_len;
+        }
+
+        int64_t raw_pts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
+        av_packet_rescale_ts(pkt, in_st->time_base, out_st->time_base);
+        pkt->pos = -1;
+        pkt->stream_index = mapped;
+
+        if (cfg->is_external) {
+            if (pkt->pts == AV_NOPTS_VALUE && pkt->dts != AV_NOPTS_VALUE) {
+                pkt->pts = pkt->dts;
+            } else if (pkt->dts == AV_NOPTS_VALUE && pkt->pts != AV_NOPTS_VALUE) {
+                pkt->dts = pkt->pts;
+            }
+
+            if (llme_scale_active(cfg->ts_scale)) {
+                if (pkt->pts != AV_NOPTS_VALUE) {
+                    pkt->pts = llme_round_i64((double)pkt->pts * cfg->ts_scale);
+                }
+                if (pkt->dts != AV_NOPTS_VALUE) {
+                    pkt->dts = llme_round_i64((double)pkt->dts * cfg->ts_scale);
+                }
+                if (pkt->duration > 0) {
+                    pkt->duration = llme_round_i64((double)pkt->duration * cfg->ts_scale);
+                    if (pkt->duration < 1) pkt->duration = 1;
+                }
+            }
+
+            if (cfg->delay_ms != 0) {
+                int64_t delta = av_rescale_q(cfg->delay_ms, (AVRational){1, 1000}, out_st->time_base);
+                if (pkt->pts != AV_NOPTS_VALUE) pkt->pts += delta;
+                if (pkt->dts != AV_NOPTS_VALUE) pkt->dts += delta;
+            }
+
+            if (cfg->delay_ms < 0) {
+                int64_t ref_ts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
+                if (ref_ts != AV_NOPTS_VALUE && ref_ts < 0) {
+                    if (ts->is_subtitle && pkt->duration > 0 && (ref_ts + pkt->duration) > 0) {
+                        pkt->duration = ref_ts + pkt->duration;
+                        pkt->pts = 0;
+                        pkt->dts = 0;
+                    } else {
+                        continue;
+                    }
+                }
+            }
+
+            if (cfg->clamp_duration_us > 0) {
+                int64_t ref_ts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
+                if (ref_ts != AV_NOPTS_VALUE) {
+                    int64_t t_us = av_rescale_q(ref_ts, out_st->time_base, (AVRational){1, 1000000});
+                    if (t_us >= cfg->clamp_duration_us) {
+                        if (src->stream_clamped && !src->stream_clamped[in_idx]) {
+                            src->stream_clamped[in_idx] = 1;
+                            src->clamped_tracks++;
+                        }
+                        if (src->active_tracks > 0 && src->clamped_tracks >= src->active_tracks) {
+                            av_packet_unref(src->peek_pkt);
+                            src->eof = 1;
+                            return LLME_OK;
+                        }
+                        continue;
+                    }
+                    if (ts->is_subtitle && pkt->duration > 0) {
+                        int64_t end_us = av_rescale_q(ref_ts + pkt->duration, out_st->time_base, (AVRational){1, 1000000});
+                        if (end_us > cfg->clamp_duration_us) {
+                            int64_t rem_us = cfg->clamp_duration_us - t_us;
+                            pkt->duration = av_rescale_q(rem_us, (AVRational){1, 1000000}, out_st->time_base);
+                            if (pkt->duration < 1) pkt->duration = 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        int64_t order_ts = (pkt->dts != AV_NOPTS_VALUE) ? pkt->dts : pkt->pts;
+        src->peek_raw_pts = raw_pts;
+        src->peek_dts_us = (order_ts != AV_NOPTS_VALUE)
+            ? av_rescale_q(order_ts, out_st->time_base, (AVRational){1, 1000000})
+            : 0;
+        src->has_peek = 1;
+        return LLME_OK;
+    }
+}
+
+int32_t llme_mux_fds(
+    int32_t primary_fd,
+    const char *primary_hint,
+    const int32_t *keep_indices,
+    int32_t keep_count,
+    const LlmeExternalInputSpec *ext_inputs,
+    int32_t ext_input_count,
+    int32_t output_fd,
+    const char *output_format,
+    const char *output_hint,
+    const volatile int32_t *cancel_flag,
+    LlmeProgressFn progress_cb,
+    void *user_data,
+    LlmeRemuxStats *out_stats,
+    char *err_buf,
+    size_t err_buf_len
+) {
+    if (primary_fd < 0 || output_fd < 0 || keep_count < 0 || ext_input_count < 0) {
+        copy_str(err_buf, err_buf_len, "Invalid mux arguments");
+        return LLME_ERR_INVALID_ARG;
+    }
+    int32_t total_ext_tracks = 0;
+    for (int32_t e = 0; e < ext_input_count; e++) {
+        if (!ext_inputs || ext_inputs[e].fd < 0 || ext_inputs[e].track_count <= 0 || !ext_inputs[e].tracks) {
+            copy_str(err_buf, err_buf_len, "Invalid external track input");
+            return LLME_ERR_INVALID_ARG;
+        }
+        total_ext_tracks += ext_inputs[e].track_count;
+    }
+    if (keep_count == 0 && total_ext_tracks == 0) {
+        copy_str(err_buf, err_buf_len, "At least one track must be selected");
+        return LLME_ERR_INVALID_ARG;
+    }
+    if (keep_count > 0 && !keep_indices) {
+        copy_str(err_buf, err_buf_len, "Missing primary track indices");
+        return LLME_ERR_INVALID_ARG;
+    }
+    if (cancel_flag && *cancel_flag) {
+        copy_str(err_buf, err_buf_len, "Cancelled before start");
+        return LLME_ERR_CANCELLED;
+    }
+
+    g_last_av_err[0] = '\0';
+    av_log_set_level(AV_LOG_ERROR);
+    av_log_set_callback(llme_av_log_cb);
+    if (out_stats) memset(out_stats, 0, sizeof(*out_stats));
+
+    int32_t num_sources = 1 + ext_input_count;
+    MuxInputSource *sources = (MuxInputSource *)calloc((size_t)num_sources, sizeof(MuxInputSource));
+    AVFormatContext *out_ctx = NULL;
+    AVIOContext *out_avio = NULL;
+    StreamTsState *ts_states = NULL;
+    MuxStreamCfg *stream_cfgs = NULL;
+    int out_idx = 0;
+    int32_t rc = LLME_OK;
+
+    if (!sources) {
+        copy_str(err_buf, err_buf_len, "Out of memory");
+        return LLME_ERR_FFMPEG;
+    }
+
+    /* 1. Open primary and all external FDs */
+    rc = open_input_fd(
+        primary_fd, primary_hint, cancel_flag,
+        &sources[0].ctx, &sources[0].avio, &sources[0].io, err_buf, err_buf_len
+    );
+    if (rc != LLME_OK) goto cleanup;
+
+    struct stat st_stat;
+    sources[0].file_size = (fstat(primary_fd, &st_stat) == 0 && st_stat.st_size > 0) ? (int64_t)st_stat.st_size : 0;
+
+    for (int32_t e = 0; e < ext_input_count; e++) {
+        MuxInputSource *s = &sources[1 + e];
+        rc = open_input_fd(
+            ext_inputs[e].fd, ext_inputs[e].filename_hint, cancel_flag,
+            &s->ctx, &s->avio, &s->io, err_buf, err_buf_len
+        );
+        if (rc != LLME_OK) goto cleanup;
+        s->file_size = (fstat(ext_inputs[e].fd, &st_stat) == 0 && st_stat.st_size > 0) ? (int64_t)st_stat.st_size : 0;
+    }
+
+    /* 2. Allocate output context */
+    int ret = avformat_alloc_output_context2(&out_ctx, NULL, output_format, output_hint);
+    if (ret < 0 || !out_ctx) {
+        set_av_err(err_buf, err_buf_len, "Unsupported output container", ret);
+        rc = LLME_ERR_UNSUPPORTED;
+        goto cleanup;
+    }
+    out_ctx->avoid_negative_ts = AVFMT_AVOID_NEG_TS_MAKE_NON_NEGATIVE;
+
+    int max_out_streams = keep_count + total_ext_tracks;
+    stream_cfgs = (MuxStreamCfg *)calloc((size_t)max_out_streams, sizeof(MuxStreamCfg));
+    if (!stream_cfgs) {
+        copy_str(err_buf, err_buf_len, "Out of memory");
+        rc = LLME_ERR_FFMPEG;
+        goto cleanup;
+    }
+
+    for (int32_t s = 0; s < num_sources; s++) {
+        unsigned int nb = sources[s].ctx->nb_streams;
+        sources[s].stream_map = (int *)malloc((nb > 0 ? nb : 1) * sizeof(int));
+        sources[s].stream_clamped = (uint8_t *)calloc((nb > 0 ? nb : 1), 1);
+        sources[s].peek_pkt = av_packet_alloc();
+        if (!sources[s].stream_map || !sources[s].stream_clamped || !sources[s].peek_pkt) {
+            copy_str(err_buf, err_buf_len, "Out of memory allocating stream map");
+            rc = LLME_ERR_FFMPEG;
+            goto cleanup;
+        }
+        for (unsigned int i = 0; i < nb; i++) sources[s].stream_map[i] = -1;
+    }
+
+    int is_srt_out = out_ctx->oformat && out_ctx->oformat->name && strcmp(out_ctx->oformat->name, "srt") == 0;
+
+    /* 3. Add primary kept streams */
+    for (int32_t k = 0; k < keep_count; k++) {
+        int32_t idx = keep_indices[k];
+        if (idx < 0 || (unsigned int)idx >= sources[0].ctx->nb_streams) {
+            copy_str(err_buf, err_buf_len, "Requested track index out of range");
+            rc = LLME_ERR_INVALID_ARG;
+            goto cleanup;
+        }
+        if (sources[0].stream_map[idx] >= 0) continue;
+
+        AVStream *in_st = sources[0].ctx->streams[idx];
+        AVStream *out_st = avformat_new_stream(out_ctx, NULL);
+        if (!out_st) {
+            copy_str(err_buf, err_buf_len, "Failed to allocate output stream");
+            rc = LLME_ERR_FFMPEG;
+            goto cleanup;
+        }
+        ret = avcodec_parameters_copy(out_st->codecpar, in_st->codecpar);
+        if (ret < 0) {
+            set_av_err(err_buf, err_buf_len, "Failed to copy stream parameters", ret);
+            rc = LLME_ERR_FFMPEG;
+            goto cleanup;
+        }
+        out_st->codecpar->codec_tag = 0;
+        if (is_srt_out && in_st->codecpar->codec_id == AV_CODEC_ID_MOV_TEXT) {
+            out_st->codecpar->codec_id = AV_CODEC_ID_SUBRIP;
+            stream_cfgs[out_idx].tx3g_to_srt = 1;
+        }
+        out_st->time_base = in_st->time_base;
+        out_st->avg_frame_rate = in_st->avg_frame_rate;
+        out_st->r_frame_rate = in_st->r_frame_rate;
+        out_st->sample_aspect_ratio = in_st->sample_aspect_ratio;
+        out_st->disposition = in_st->disposition;
+        av_dict_copy(&out_st->metadata, in_st->metadata, 0);
+        stream_cfgs[out_idx].ts_scale = 1.0;
+        sources[0].stream_map[idx] = out_idx++;
+    }
+
+    /* 4. Add external streams */
+    for (int32_t e = 0; e < ext_input_count; e++) {
+        MuxInputSource *src = &sources[1 + e];
+        const LlmeExternalInputSpec *in_spec = &ext_inputs[e];
+        for (int32_t t = 0; t < in_spec->track_count; t++) {
+            const LlmeExternalTrackSpec *tspec = &in_spec->tracks[t];
+            int32_t idx = tspec->stream_index;
+            if (idx < 0 || (unsigned int)idx >= src->ctx->nb_streams) {
+                copy_str(err_buf, err_buf_len, "External track index out of range");
+                rc = LLME_ERR_INVALID_ARG;
+                goto cleanup;
+            }
+            if (src->stream_map[idx] >= 0) continue;
+
+            AVStream *in_st = src->ctx->streams[idx];
+            AVStream *out_st = avformat_new_stream(out_ctx, NULL);
+            if (!out_st) {
+                copy_str(err_buf, err_buf_len, "Failed to allocate external output stream");
+                rc = LLME_ERR_FFMPEG;
+                goto cleanup;
+            }
+            ret = avcodec_parameters_copy(out_st->codecpar, in_st->codecpar);
+            if (ret < 0) {
+                set_av_err(err_buf, err_buf_len, "Failed to copy external stream parameters", ret);
+                rc = LLME_ERR_FFMPEG;
+                goto cleanup;
+            }
+            out_st->codecpar->codec_tag = 0;
+            if (is_srt_out && in_st->codecpar->codec_id == AV_CODEC_ID_MOV_TEXT) {
+                out_st->codecpar->codec_id = AV_CODEC_ID_SUBRIP;
+                stream_cfgs[out_idx].tx3g_to_srt = 1;
+            }
+            out_st->time_base = in_st->time_base;
+            out_st->avg_frame_rate = in_st->avg_frame_rate;
+            out_st->r_frame_rate = in_st->r_frame_rate;
+            out_st->sample_aspect_ratio = in_st->sample_aspect_ratio;
+            out_st->disposition = in_st->disposition;
+
+            if (tspec->set_default == 1) {
+                out_st->disposition |= AV_DISPOSITION_DEFAULT;
+            } else if (tspec->set_default == 0) {
+                out_st->disposition &= ~AV_DISPOSITION_DEFAULT;
+            }
+            if (tspec->set_forced == 1) {
+                out_st->disposition |= AV_DISPOSITION_FORCED;
+            } else if (tspec->set_forced == 0) {
+                out_st->disposition &= ~AV_DISPOSITION_FORCED;
+            }
+
+            av_dict_copy(&out_st->metadata, in_st->metadata, 0);
+            if (tspec->title && tspec->title[0] != '\0') {
+                av_dict_set(&out_st->metadata, "title", tspec->title, 0);
+            }
+            if (tspec->language && tspec->language[0] != '\0') {
+                av_dict_set(&out_st->metadata, "language", tspec->language, 0);
+            }
+
+            stream_cfgs[out_idx].is_external = 1;
+            stream_cfgs[out_idx].delay_ms = tspec->delay_ms;
+            stream_cfgs[out_idx].ts_scale = (tspec->ts_scale > 0.0) ? tspec->ts_scale : 1.0;
+            stream_cfgs[out_idx].clamp_duration_us = tspec->clamp_duration_us;
+            src->stream_map[idx] = out_idx++;
+            src->active_tracks++;
+        }
+    }
+
+    /* Copy primary metadata & chapters */
+    av_dict_copy(&out_ctx->metadata, sources[0].ctx->metadata, 0);
+    if (sources[0].ctx->nb_chapters > 0 && out_idx > 1) {
+        out_ctx->chapters = (AVChapter **)av_calloc(sources[0].ctx->nb_chapters, sizeof(AVChapter *));
+        if (out_ctx->chapters) {
+            unsigned int ch_ok = 0;
+            for (unsigned int c = 0; c < sources[0].ctx->nb_chapters; c++) {
+                AVChapter *src_ch = sources[0].ctx->chapters[c];
+                AVChapter *dst_ch = (AVChapter *)av_mallocz(sizeof(AVChapter));
+                if (!dst_ch) break;
+                dst_ch->id = src_ch->id;
+                dst_ch->time_base = src_ch->time_base;
+                dst_ch->start = src_ch->start;
+                dst_ch->end = src_ch->end;
+                av_dict_copy(&dst_ch->metadata, src_ch->metadata, 0);
+                out_ctx->chapters[ch_ok++] = dst_ch;
+            }
+            out_ctx->nb_chapters = ch_ok;
+        }
+    }
+
+    /* 5. Open output AVIOContext */
+    FdIoCtx out_io;
+    memset(&out_io, 0, sizeof(out_io));
+    out_io.fd = output_fd;
+    out_io.cancel_flag = cancel_flag;
+
+    if (lseek(output_fd, 0, SEEK_SET) < 0 && errno != ESPIPE) {
+        copy_str(err_buf, err_buf_len, "Cannot seek output file descriptor");
+        rc = LLME_ERR_IO;
+        goto cleanup;
+    }
+
+    unsigned char *out_buf = (unsigned char *)av_malloc(LLME_IO_BUF_SIZE);
+    out_avio = out_buf ? avio_alloc_context(
+        out_buf, LLME_IO_BUF_SIZE, 1, &out_io, NULL, fd_write_packet, fd_seek
+    ) : NULL;
+    if (!out_avio) {
+        if (out_buf) av_free(out_buf);
+        copy_str(err_buf, err_buf_len, "Failed to allocate output AVIOContext");
+        rc = LLME_ERR_FFMPEG;
+        goto cleanup;
+    }
+
+    out_ctx->pb = out_avio;
+    out_ctx->flags |= AVFMT_FLAG_CUSTOM_IO;
+    out_ctx->interrupt_callback.callback = io_interrupt_cb;
+    out_ctx->interrupt_callback.opaque = &out_io;
+
+    g_last_av_err[0] = '\0';
+    ret = avformat_write_header(out_ctx, NULL);
+    if (ret < 0) {
+        set_av_err(err_buf, err_buf_len, "Container does not accept selected track(s)", ret);
+        rc = (out_io.last_errno == ENOSPC) ? LLME_ERR_NO_SPACE : LLME_ERR_UNSUPPORTED;
+        goto cleanup_out_avio;
+    }
+
+    /* 6. Initialize StreamTsState for all output streams */
+    ts_states = (StreamTsState *)calloc((size_t)out_idx, sizeof(StreamTsState));
+    if (!ts_states) {
+        copy_str(err_buf, err_buf_len, "Out of memory allocating stream timestamp state");
+        rc = LLME_ERR_FFMPEG;
+        goto cleanup_out_avio;
+    }
+    for (int32_t s = 0; s < num_sources; s++) {
+        for (unsigned int i = 0; i < sources[s].ctx->nb_streams; i++) {
+            int m = sources[s].stream_map[i];
+            if (m < 0) continue;
+            AVStream *in_st = sources[s].ctx->streams[i];
+            AVStream *out_st = out_ctx->streams[m];
+            ts_states[m].is_video = (out_st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) ? 1 : 0;
+            ts_states[m].is_subtitle = (out_st->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) ? 1 : 0;
+            ts_states[m].in_tb = in_st->time_base;
+            ts_states[m].out_tb = out_st->time_base;
+            ts_states[m].fps = (in_st->avg_frame_rate.num > 0 && in_st->avg_frame_rate.den > 0)
+                ? in_st->avg_frame_rate : in_st->r_frame_rate;
+            ts_states[m].last_dts = AV_NOPTS_VALUE;
+        }
+    }
+
+    /* Prime peek packets from all input sources */
+    for (int32_t s = 0; s < num_sources && rc == LLME_OK; s++) {
+        rc = mux_fill_peek(&sources[s], out_ctx, ts_states, stream_cfgs, cancel_flag, err_buf, err_buf_len);
+    }
+
+    /* 7. Chronological multi-source interleaved copy loop */
+    ProgressTracker prog;
+    memset(&prog, 0, sizeof(prog));
+    int64_t max_dur = (keep_count > 0 && sources[0].ctx->duration > 0) ? sources[0].ctx->duration : 0;
+    for (int32_t e = 0; e < ext_input_count; e++) {
+        int64_t edur = sources[1 + e].ctx->duration;
+        if (edur <= 0) continue;
+        int all_clamped = 1;
+        for (int32_t t = 0; t < ext_inputs[e].track_count; t++) {
+            if (ext_inputs[e].tracks[t].clamp_duration_us <= 0) {
+                all_clamped = 0;
+                break;
+            }
+        }
+        if (!all_clamped && edur > max_dur) max_dur = edur;
+    }
+    prog.total_duration_us = max_dur;
+    prog.base_start_us = (keep_count > 0 && sources[0].ctx->start_time != AV_NOPTS_VALUE && sources[0].ctx->start_time > 0)
+        ? sources[0].ctx->start_time : 0;
+    for (int32_t s = 0; s < num_sources; s++) prog.total_input_bytes += sources[s].file_size;
+
+    uint64_t packets_copied = 0;
+    while (rc == LLME_OK) {
+        if (cancel_flag && *cancel_flag) {
+            copy_str(err_buf, err_buf_len, "Operation cancelled by user");
+            rc = LLME_ERR_CANCELLED;
+            break;
+        }
+
+        int best_s = -1;
+        int64_t best_ts = 0;
+        for (int32_t s = 0; s < num_sources; s++) {
+            if (sources[s].has_peek) {
+                if (best_s < 0 || sources[s].peek_dts_us < best_ts) {
+                    best_s = s;
+                    best_ts = sources[s].peek_dts_us;
+                }
+            }
+        }
+        if (best_s < 0) break;
+
+        MuxInputSource *src = &sources[best_s];
+        AVPacket *pkt = src->peek_pkt;
+        int64_t raw_pts = src->peek_raw_pts;
+        int mapped = pkt->stream_index;
+        StreamTsState *ts = &ts_states[mapped];
+
+        if (ts->is_video) {
+            AVPacket *queued = av_packet_alloc();
+            if (!queued) {
+                copy_str(err_buf, err_buf_len, "Out of memory queuing video packet");
+                rc = LLME_ERR_FFMPEG;
+                break;
+            }
+            av_packet_move_ref(queued, pkt);
+            src->has_peek = 0;
+
+            if (ts->mode_decided && ts->use_pts_pool) {
+                int64_t pval = (queued->pts != AV_NOPTS_VALUE) ? queued->pts :
+                               (queued->dts != AV_NOPTS_VALUE ? queued->dts :
+                                (ts->has_last_dts ? ts->last_dts + ts->frame_dur : 0));
+                pts_pool_insert(ts, pval);
+            }
+
+            ts->q[ts->q_len] = queued;
+            ts->q_raw_pts[ts->q_len] = raw_pts;
+            ts->q_len++;
+
+            if (ts->q_len >= LLME_REORDER_CAP) {
+                if (!ts->mode_decided) decide_video_ts_mode(ts);
+                rc = pop_and_write_one_video(
+                    out_ctx, ts, &prog, sum_source_read_bytes(sources, num_sources), &out_io,
+                    cancel_flag, progress_cb, user_data, &packets_copied, err_buf, err_buf_len
+                );
+                if (rc != LLME_OK) break;
+            }
+        } else {
+            rc = write_packet_guarded(
+                out_ctx, ts, pkt, &prog, sum_source_read_bytes(sources, num_sources), &out_io,
+                cancel_flag, progress_cb, user_data, &packets_copied, err_buf, err_buf_len
+            );
+            av_packet_unref(pkt);
+            src->has_peek = 0;
+            if (rc != LLME_OK) break;
+        }
+
+        rc = mux_fill_peek(src, out_ctx, ts_states, stream_cfgs, cancel_flag, err_buf, err_buf_len);
+    }
+
+    /* Flush buffered video packets */
+    if (rc == LLME_OK) {
+        for (int m = 0; m < out_idx && rc == LLME_OK; m++) {
+            StreamTsState *ts = &ts_states[m];
+            if (!ts->is_video || ts->q_len == 0) continue;
+            if (!ts->mode_decided) decide_video_ts_mode(ts);
+            while (ts->q_len > 0 && rc == LLME_OK) {
+                if (cancel_flag && *cancel_flag) {
+                    copy_str(err_buf, err_buf_len, "Operation cancelled by user");
+                    rc = LLME_ERR_CANCELLED;
+                    break;
+                }
+                rc = pop_and_write_one_video(
+                    out_ctx, ts, &prog, sum_source_read_bytes(sources, num_sources), &out_io,
+                    cancel_flag, progress_cb, user_data, &packets_copied, err_buf, err_buf_len
+                );
+            }
+        }
+    }
+
+    if (rc == LLME_OK) {
+        g_last_av_err[0] = '\0';
+        ret = av_write_trailer(out_ctx);
+        avio_flush(out_ctx->pb);
+        if (ret < 0) {
+            if (out_io.last_errno == ENOSPC || ret == AVERROR(ENOSPC)) {
+                copy_str(err_buf, err_buf_len, "Not enough storage space writing file trailer");
+                rc = LLME_ERR_NO_SPACE;
+            } else {
+                set_av_err(err_buf, err_buf_len, "Failed to finalize output container", ret);
+                rc = LLME_ERR_IO;
+            }
+        } else {
+            if (out_stats) {
+                out_stats->bytes_written = out_io.bytes_transferred;
+                out_stats->packets_copied = packets_copied;
+            }
+            if (progress_cb) {
+                progress_cb(user_data, 100.0, out_io.bytes_transferred, packets_copied);
+            }
+        }
+    }
+
+cleanup_out_avio:
+    if (ts_states) {
+        for (int m = 0; m < out_idx; m++) {
+            for (int q = 0; q < ts_states[m].q_len; q++) {
+                av_packet_free(&ts_states[m].q[q]);
+            }
+        }
+        free(ts_states);
+    }
+    if (out_ctx) {
+        avformat_free_context(out_ctx);
+        out_ctx = NULL;
+    }
+    if (out_avio) {
+        av_freep(&out_avio->buffer);
+        avio_context_free(&out_avio);
+    }
+
+cleanup:
+    if (out_ctx) avformat_free_context(out_ctx);
+    free(stream_cfgs);
+    if (sources) {
+        for (int32_t s = 0; s < num_sources; s++) {
+            free(sources[s].stream_map);
+            free(sources[s].stream_clamped);
+            if (sources[s].peek_pkt) av_packet_free(&sources[s].peek_pkt);
+            if (sources[s].ctx || sources[s].avio) {
+                close_input_fd(&sources[s].ctx, &sources[s].avio);
+            }
+        }
+        free(sources);
+    }
     return rc;
 }
 

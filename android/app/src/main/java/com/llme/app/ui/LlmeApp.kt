@@ -43,6 +43,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import com.llme.app.ui.components.ExternalTrackImportDialog
+import com.llme.app.ui.components.ExternalTrackSyncDialog
+import com.llme.bridge.FfiTrackKind
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,6 +87,16 @@ fun LlmeApp(viewModel: LlmeViewModel) {
     }
     val launchFilePicker = {
         quickFilePicker.launch(arrayOf("*/*", "video/*", "audio/*", "application/octet-stream"))
+    }
+    val externalTrackPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.handlePickedExternalUri(uri)
+    }
+    val launchExternalTrackPicker = {
+        externalTrackPicker.launch(
+            arrayOf("*/*", "audio/*", "video/*", "text/*", "application/x-subrip", "application/octet-stream")
+        )
     }
 
     val wrongFolderMsg = stringResource(R.string.wrong_media_folder_toast)
@@ -347,7 +360,8 @@ fun LlmeApp(viewModel: LlmeViewModel) {
                                     darkTheme = prefs.darkTheme,
                                     prefs = prefs,
                                     ui = ui,
-                                    viewModel = viewModel
+                                    viewModel = viewModel,
+                                    onAddExternalTrack = launchExternalTrackPicker
                                 )
                             }
                         }
@@ -386,7 +400,8 @@ fun LlmeApp(viewModel: LlmeViewModel) {
                                 darkTheme = prefs.darkTheme,
                                 prefs = prefs,
                                 ui = ui,
-                                viewModel = viewModel
+                                viewModel = viewModel,
+                                onAddExternalTrack = launchExternalTrackPicker
                             )
                         }
                         MinimalBottomNav(
@@ -395,6 +410,44 @@ fun LlmeApp(viewModel: LlmeViewModel) {
                         )
                     }
                 }
+            }
+
+            ui.pendingExternalImport?.let { pending ->
+                ExternalTrackImportDialog(
+                    pending = pending,
+                    darkTheme = prefs.darkTheme,
+                    onToggleStream = viewModel::togglePendingImportStream,
+                    onConfirmImport = viewModel::confirmPendingExternalImport,
+                    onDismiss = viewModel::dismissPendingExternalImport
+                )
+            }
+
+            ui.editingExternalTrack?.let { extItem ->
+                val session = ui.activeSession
+                val videoFps = session?.info?.tracks
+                    ?.firstOrNull { it.kind == FfiTrackKind.VIDEO && it.streamIndex in session.selectedTrackIndices }
+                    ?.fps
+                    ?: session?.info?.tracks?.firstOrNull { it.kind == FfiTrackKind.VIDEO }?.fps
+                    ?: 0.0
+                ExternalTrackSyncDialog(
+                    item = extItem,
+                    videoDurationUs = session?.info?.durationUs ?: 0L,
+                    videoFps = videoFps,
+                    darkTheme = prefs.darkTheme,
+                    onApply = { title, lang, def, forced, delayMs, fpsFrom, clamp ->
+                        viewModel.applyEditExternalTrack(
+                            uid = extItem.uid,
+                            title = title,
+                            language = lang,
+                            isDefault = def,
+                            isForced = forced,
+                            delayMs = delayMs,
+                            fpsFrom = fpsFrom,
+                            clampToVideo = clamp
+                        )
+                    },
+                    onDismiss = viewModel::dismissEditExternalTrack
+                )
             }
 
             ui.saveSheet?.let { sheet ->
@@ -847,7 +900,8 @@ private fun ScreenHost(
     darkTheme: Boolean,
     prefs: LlmePreferences,
     ui: UiState,
-    viewModel: LlmeViewModel
+    viewModel: LlmeViewModel,
+    onAddExternalTrack: () -> Unit
 ) {
     when (ui.currentTab) {
         AppTab.HOME -> HomeScreen(
@@ -861,24 +915,34 @@ private fun ScreenHost(
             onRemoveMissingRecent = viewModel::removeRecentEntry,
             onDismissBanner = viewModel::clearBanner
         )
-        AppTab.WORKSPACE -> WorkspaceScreen(
-            isTablet = isTablet,
-            darkTheme = darkTheme,
-            session = ui.activeSession,
-            subTab = ui.workspaceSubTab,
-            hideFolderPath = prefs.hideFolderPathOnExport,
-            remuxPreviewPlan = viewModel.previewRemuxOutputPlan(),
-            remuxCompat = viewModel.evaluateRemuxCompatibility(),
-            onSelectSubTab = viewModel::selectWorkspaceSubTab,
+        AppTab.WORKSPACE -> {
+            val cachedPreviewPlan = remember(ui.activeSession) { viewModel.previewRemuxOutputPlan() }
+            val cachedRemuxCompat = remember(ui.activeSession) { viewModel.evaluateRemuxCompatibility() }
+            WorkspaceScreen(
+                isTablet = isTablet,
+                darkTheme = darkTheme,
+                session = ui.activeSession,
+                subTab = ui.workspaceSubTab,
+                hideFolderPath = prefs.hideFolderPathOnExport,
+                isOpeningFile = ui.isOpeningFile,
+                bannerMessage = ui.bannerMessage,
+                onDismissBanner = viewModel::clearBanner,
+                remuxPreviewPlan = cachedPreviewPlan,
+                remuxCompat = cachedRemuxCompat,
+                onSelectSubTab = viewModel::selectWorkspaceSubTab,
             onSelectTargetContainer = viewModel::selectTargetContainer,
             onExcludeIncompatibleTracks = viewModel::excludeIncompatibleTracks,
             onRestoreAllTracks = viewModel::restoreAllTracks,
+            onAddExternalTrack = onAddExternalTrack,
+            onEditExternalTrack = viewModel::openEditExternalTrack,
+            onRemoveExternalTrack = viewModel::removeExternalTrack,
             onToggleHideFolderPath = viewModel::setHideFolderPath,
             onToggleTrack = viewModel::toggleTrackSelection,
             onExtractTrack = viewModel::openExtractSaveDialog,
             onSaveRemux = viewModel::openRemuxSaveDialog,
             onGoHome = { viewModel.selectTab(AppTab.HOME) }
-        )
+            )
+        }
         AppTab.SETTINGS -> {
             val ctx = LocalContext.current
             val hasMediaAccess = remember(prefs.mediaRootTreeUri) {

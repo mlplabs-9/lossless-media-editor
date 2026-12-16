@@ -1,7 +1,7 @@
 use llme_core::{
-    CancelToken, ContainerCompatStatus, ContainerOption, DuplicatePlan, LlmeError, MediaInfo,
-    OutputFolder, OutputPlan, ProgressUpdate, RemuxCompatibility, RemuxRequest, RemuxStats,
-    TrackInfo, TrackKind,
+    CancelToken, ContainerCompatStatus, ContainerOption, DuplicatePlan, ExternalSourceMuxInput,
+    ExternalTrackMuxSpec, LlmeError, MediaInfo, MuxRequest, OutputFolder, OutputPlan,
+    ProgressUpdate, RemuxCompatibility, RemuxRequest, RemuxStats, TrackInfo, TrackKind,
 };
 use std::sync::Arc;
 
@@ -394,6 +394,7 @@ pub struct FfiContainerOption {
     pub muxer_format: String,
     pub status: FfiContainerCompatStatus,
     pub incompatible_indices: Vec<i32>,
+    pub incompatible_external_positions: Vec<u32>,
 }
 
 impl From<ContainerOption> for FfiContainerOption {
@@ -404,6 +405,7 @@ impl From<ContainerOption> for FfiContainerOption {
             muxer_format: o.muxer_format,
             status: o.status.into(),
             incompatible_indices: o.incompatible_indices,
+            incompatible_external_positions: o.incompatible_external_positions,
         }
     }
 }
@@ -415,6 +417,7 @@ pub struct FfiRemuxCompatibility {
     pub is_same_as_source: bool,
     pub status: FfiContainerCompatStatus,
     pub incompatible_indices: Vec<i32>,
+    pub incompatible_external_positions: Vec<u32>,
     pub options: Vec<FfiContainerOption>,
 }
 
@@ -426,6 +429,7 @@ impl From<RemuxCompatibility> for FfiRemuxCompatibility {
             is_same_as_source: r.is_same_as_source,
             status: r.status.into(),
             incompatible_indices: r.incompatible_indices,
+            incompatible_external_positions: r.incompatible_external_positions,
             options: r.options.into_iter().map(Into::into).collect(),
         }
     }
@@ -492,6 +496,126 @@ pub fn llme_format_mediainfo_report(
 ) -> String {
     let core_info: MediaInfo = info.into();
     llme_core::format_mediainfo_report(&core_info, full_path.as_deref(), hide_folder_path)
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiExternalTrackSpec {
+    pub stream_index: i32,
+    pub delay_ms: i64,
+    pub ts_scale: f64,
+    pub clamp_duration_us: i64,
+    pub title: Option<String>,
+    pub language: Option<String>,
+    pub set_default: Option<bool>,
+    pub set_forced: Option<bool>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiExternalInput {
+    pub input_fd: i32,
+    pub input_hint: String,
+    pub tracks: Vec<FfiExternalTrackSpec>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiMuxRequest {
+    pub primary_fd: i32,
+    pub primary_hint: String,
+    pub keep_indices: Vec<i32>,
+    pub external_inputs: Vec<FfiExternalInput>,
+    pub output_fd: i32,
+    pub output_format: Option<String>,
+    pub output_hint: String,
+}
+
+#[uniffi::export]
+pub fn llme_mux_fds(
+    req: FfiMuxRequest,
+    cancel: Option<Arc<LlmeCancelHandle>>,
+    callback: Option<Box<dyn LlmeProgressCallback>>,
+) -> Result<FfiRemuxStats, FfiLlmeError> {
+    let ext_inputs: Vec<ExternalSourceMuxInput> = req
+        .external_inputs
+        .into_iter()
+        .map(|src| ExternalSourceMuxInput {
+            input_fd: src.input_fd,
+            input_hint: src.input_hint,
+            tracks: src
+                .tracks
+                .into_iter()
+                .map(|t| ExternalTrackMuxSpec {
+                    stream_index: t.stream_index,
+                    delay_ms: t.delay_ms,
+                    ts_scale: t.ts_scale,
+                    clamp_duration_us: t.clamp_duration_us,
+                    title: t.title,
+                    language: t.language,
+                    set_default: t.set_default,
+                    set_forced: t.set_forced,
+                })
+                .collect(),
+        })
+        .collect();
+
+    let core_req = MuxRequest {
+        primary_fd: req.primary_fd,
+        primary_hint: &req.primary_hint,
+        keep_indices: &req.keep_indices,
+        external_inputs: &ext_inputs,
+        output_fd: req.output_fd,
+        output_format: req.output_format.as_deref(),
+        output_hint: &req.output_hint,
+    };
+    let token_ref = cancel.as_deref().map(|c| &c.inner);
+
+    llme_core::mux_fds(&core_req, token_ref, |upd| {
+        if let Some(ref cb) = callback {
+            cb.on_progress(upd.into());
+        }
+    })
+    .map(Into::into)
+    .map_err(Into::into)
+}
+
+#[uniffi::export]
+pub fn llme_plan_mux_output_with_target(
+    info: FfiMediaInfo,
+    keep_indices: Vec<i32>,
+    external_tracks: Vec<FfiTrackInfo>,
+    target_container: Option<String>,
+) -> FfiOutputPlan {
+    let core_info: MediaInfo = info.into();
+    let ext: Vec<TrackInfo> = external_tracks.into_iter().map(Into::into).collect();
+    llme_core::plan_mux_output_with_target(
+        &core_info,
+        &keep_indices,
+        &ext,
+        target_container.as_deref(),
+    )
+    .into()
+}
+
+#[uniffi::export]
+pub fn llme_evaluate_mux_compatibility(
+    info: FfiMediaInfo,
+    keep_indices: Vec<i32>,
+    external_tracks: Vec<FfiTrackInfo>,
+    target_container: Option<String>,
+) -> FfiRemuxCompatibility {
+    let core_info: MediaInfo = info.into();
+    let ext: Vec<TrackInfo> = external_tracks.into_iter().map(Into::into).collect();
+    llme_core::evaluate_mux_compatibility(
+        &core_info,
+        &keep_indices,
+        &ext,
+        target_container.as_deref(),
+    )
+    .into()
+}
+
+#[uniffi::export]
+pub fn llme_guess_language_from_filename(filename: String) -> String {
+    llme_core::guess_language_from_filename(&filename)
 }
 
 #[uniffi::export]

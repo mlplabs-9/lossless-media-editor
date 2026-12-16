@@ -409,3 +409,199 @@ fn cross_container_remux_mkv_mp4_webm_succeeds() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn external_muxin_audio_sub_delay_fps_clamp_and_video_import() {
+    use llme_core::{
+        inspect_path, mux_fds, ExternalSourceMuxInput, ExternalTrackMuxSpec, MuxRequest, TrackKind,
+    };
+    use std::fs::{self, File};
+    use std::os::fd::AsRawFd;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!("llme_muxin_{}_{}", std::process::id(), nanos));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).expect("create tmp dir");
+
+    // 1. Primary 4s MP4 (H.264/MPEG4 + English AAC)
+    let primary_mp4 = tmp.join("primary.mp4");
+    let st1 = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=4:size=320x240:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=4:sample_rate=48000",
+            "-c:v",
+            "mpeg4",
+            "-b:v",
+            "400k",
+            "-c:a",
+            "aac",
+            primary_mp4.to_str().unwrap(),
+        ])
+        .status();
+    let Ok(s1) = st1 else {
+        let _ = fs::remove_dir_all(&tmp);
+        return;
+    };
+    if !s1.success() {
+        let _ = fs::remove_dir_all(&tmp);
+        return;
+    }
+
+    // 2. Second MKV (8s, longer than primary) to test direct audio track import + clamp_duration_us + negative delay
+    let second_mkv = tmp.join("dubbed_source.mkv");
+    let st2 = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=8:size=160x120:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:duration=8:sample_rate=48000",
+            "-c:v",
+            "mpeg4",
+            "-b:v",
+            "200k",
+            "-c:a",
+            "aac",
+            second_mkv.to_str().unwrap(),
+        ])
+        .status();
+    let Ok(s2) = st2 else {
+        let _ = fs::remove_dir_all(&tmp);
+        return;
+    };
+    if !s2.success() {
+        let _ = fs::remove_dir_all(&tmp);
+        return;
+    }
+
+    // 3. Standalone UTF-8 Hindi SRT with 2 cues (test FPS rescale 25/24 + +250ms delay)
+    let ext_srt = tmp.join("movie_25fps.hin.srt");
+    fs::write(
+        &ext_srt,
+        "1\n00:00:00,500 --> 00:00:01,500\nनमस्ते LLME\n\n2\n00:00:02,000 --> 00:00:03,200\nदूसरा सबटाइटल\n",
+    )
+    .expect("write ext srt");
+
+    let primary_info = inspect_path(&primary_mp4).expect("inspect primary");
+    let f_primary = File::open(&primary_mp4).expect("open primary");
+    let f_second = File::open(&second_mkv).expect("open second");
+    let f_srt = File::open(&ext_srt).expect("open srt");
+
+    let out_mkv = tmp.join("muxed_out.mkv");
+    let f_out = File::create(&out_mkv).expect("create output");
+
+    let ext_inputs = vec![
+        ExternalSourceMuxInput {
+            input_fd: f_second.as_raw_fd(),
+            input_hint: "dubbed_source.mkv".to_string(),
+            tracks: vec![ExternalTrackMuxSpec {
+                stream_index: 1, // audio only from 2nd video
+                delay_ms: -500,  // negative delay -> skip pre-0 packets safely
+                ts_scale: 1.0,
+                clamp_duration_us: primary_info.duration_us, // clamp 8s audio to 4s video
+                title: Some("Hindi Dub Imported".to_string()),
+                language: Some("hin".to_string()),
+                set_default: Some(true),
+                set_forced: Some(false),
+            }],
+        },
+        ExternalSourceMuxInput {
+            input_fd: f_srt.as_raw_fd(),
+            input_hint: "movie_25fps.hin.srt".to_string(),
+            tracks: vec![ExternalTrackMuxSpec {
+                stream_index: 0,
+                delay_ms: 250,
+                ts_scale: 25.0 / 24.0,
+                clamp_duration_us: 0,
+                title: Some("Hindi Rescaled Sub".to_string()),
+                language: Some("hin".to_string()),
+                set_default: Some(false),
+                set_forced: Some(true),
+            }],
+        },
+    ];
+
+    let req = MuxRequest {
+        primary_fd: f_primary.as_raw_fd(),
+        primary_hint: "primary.mp4",
+        keep_indices: &[0, 1],
+        external_inputs: &ext_inputs,
+        output_fd: f_out.as_raw_fd(),
+        output_format: Some("matroska"),
+        output_hint: "muxed_out.mkv",
+    };
+
+    let mut last_pct = -1.0f64;
+    let stats = mux_fds(&req, None, |upd| {
+        assert!(
+            upd.progress_pct + 1e-9 >= last_pct,
+            "progress moved backward: {} -> {}",
+            last_pct,
+            upd.progress_pct
+        );
+        last_pct = upd.progress_pct;
+    })
+    .expect("mux_fds succeeds");
+    assert!(
+        (last_pct - 100.0).abs() < 1e-6,
+        "final progress was {}",
+        last_pct
+    );
+    assert!(stats.packets_copied > 0);
+    drop(f_out);
+
+    let out_info = inspect_path(&out_mkv).expect("inspect muxed_out.mkv");
+    assert_eq!(out_info.video_count(), 1);
+    assert_eq!(out_info.audio_count(), 2);
+    assert_eq!(out_info.subtitle_count(), 1);
+
+    let imported_audio = out_info
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio && t.title == "Hindi Dub Imported")
+        .expect("imported audio metadata preserved");
+    assert_eq!(imported_audio.language, "hin");
+    assert!(imported_audio.is_default);
+
+    let added_sub = out_info
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Subtitle)
+        .expect("external subtitle present");
+    assert_eq!(added_sub.title, "Hindi Rescaled Sub");
+    assert_eq!(added_sub.language, "hin");
+    assert!(added_sub.is_forced);
+
+    // Output duration should remain clamped near 4s (not stretched to 8s)
+    assert!(
+        out_info.duration_us < 5_500_000,
+        "duration was {}",
+        out_info.duration_us
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

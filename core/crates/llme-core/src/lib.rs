@@ -4,17 +4,19 @@ pub mod format;
 pub mod model;
 pub mod naming;
 
-pub use engine::{ffmpeg_version, inspect_fd, remux_fd, RemuxRequest};
+pub use engine::{ffmpeg_version, inspect_fd, mux_fds, remux_fd, MuxRequest, RemuxRequest};
 #[cfg(unix)]
 pub use engine::{inspect_path, remux_path};
 pub use error::LlmeError;
 pub use format::{format_bitrate, format_bytes, format_duration, format_mediainfo_report};
 pub use model::{
-    CancelToken, ContainerCompatStatus, ContainerOption, DuplicatePlan, MediaInfo, OutputFolder,
-    OutputPlan, ProgressUpdate, RemuxCompatibility, RemuxStats, TrackInfo, TrackKind,
+    CancelToken, ContainerCompatStatus, ContainerOption, DuplicatePlan, ExternalSourceMuxInput,
+    ExternalTrackMuxSpec, MediaInfo, OutputFolder, OutputPlan, ProgressUpdate, RemuxCompatibility,
+    RemuxStats, TrackInfo, TrackKind,
 };
 pub use naming::{
-    evaluate_remux_compatibility, is_track_compatible_with_container, plan_extract_output,
+    evaluate_mux_compatibility, evaluate_remux_compatibility, guess_language_from_filename,
+    is_track_compatible_with_container, plan_extract_output, plan_mux_output_with_target,
     plan_remux_output, plan_remux_output_with_target, resolve_duplicate_name, sanitize_filename,
 };
 
@@ -474,5 +476,68 @@ mod tests {
         // WebM blocks HEVC video completely
         let webm_eval = evaluate_remux_compatibility(&info, &[0, 1], Some("webm"));
         assert_eq!(webm_eval.status, ContainerCompatStatus::Blocked);
+    }
+
+    #[test]
+    fn language_guess_and_mux_compat_handle_external_tracks() {
+        assert_eq!(guess_language_from_filename("Movie_25fps.hin.srt"), "hin");
+        assert_eq!(
+            guess_language_from_filename("Styled_Captions.eng.ass"),
+            "eng"
+        );
+        assert_eq!(guess_language_from_filename("Director_Hindi.m4a"), "hin");
+        assert_eq!(guess_language_from_filename("plain_track.opus"), "und");
+
+        let mk_track = |idx: i32, kind: TrackKind, codec: &str| TrackInfo {
+            stream_index: idx,
+            kind,
+            codec_name: codec.to_string(),
+            codec_long_name: codec.to_string(),
+            language: "eng".to_string(),
+            title: String::new(),
+            bitrate: 1000,
+            is_default: false,
+            is_forced: false,
+            is_attached_pic: false,
+            width: if kind == TrackKind::Video { 1920 } else { 0 },
+            height: if kind == TrackKind::Video { 1080 } else { 0 },
+            sar_num: 1,
+            sar_den: 1,
+            fps: if kind == TrackKind::Video { 24.0 } else { 0.0 },
+            bit_depth: if kind == TrackKind::Video { 8 } else { 0 },
+            hdr_type: String::new(),
+            rotation: 0,
+            channels: if kind == TrackKind::Audio { 2 } else { 0 },
+            channel_layout: String::new(),
+            sample_rate: if kind == TrackKind::Audio { 48000 } else { 0 },
+            is_bitmap_subtitle: false,
+        };
+
+        let mp4_info = MediaInfo {
+            file_name: "clip.mp4".to_string(),
+            format_name: "mp4".to_string(),
+            format_long_name: "MP4".to_string(),
+            duration_us: 10_000_000,
+            file_size: 1024 * 1024,
+            overall_bitrate: 800_000,
+            chapter_count: 0,
+            attachment_count: 0,
+            tracks: vec![
+                mk_track(0, TrackKind::Video, "h264"),
+                mk_track(1, TrackKind::Audio, "aac"),
+            ],
+        };
+
+        let ext_ass = vec![mk_track(0, TrackKind::Subtitle, "ass")];
+        // Adding ASS to MP4 without changing container -> flags external track #0 as incompatible
+        let c_mp4 = evaluate_mux_compatibility(&mp4_info, &[0, 1], &ext_ass, Some("mp4"));
+        assert_eq!(c_mp4.status, ContainerCompatStatus::Partial);
+        assert!(c_mp4.incompatible_indices.is_empty());
+        assert_eq!(c_mp4.incompatible_external_positions, vec![0]);
+
+        // Switching target to MKV -> completely compatible
+        let c_mkv = evaluate_mux_compatibility(&mp4_info, &[0, 1], &ext_ass, Some("mkv"));
+        assert_eq!(c_mkv.status, ContainerCompatStatus::Compatible);
+        assert!(c_mkv.incompatible_external_positions.is_empty());
     }
 }

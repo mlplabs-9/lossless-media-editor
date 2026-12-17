@@ -426,7 +426,7 @@ fun WorkspaceScreen(
                         }
                     }
 
-                    else -> {
+                    2 -> {
                         if (remuxCompat != null) {
                             item(key = "remux_hero") {
                                 RemuxTargetHeroCard(

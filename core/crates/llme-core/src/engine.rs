@@ -1,7 +1,7 @@
 use crate::error::LlmeError;
 use crate::model::{
-    CancelToken, ExternalSourceMuxInput, MediaInfo, ProgressUpdate, RemuxStats, TrackInfo,
-    TrackKind,
+    CancelToken, ChapterInfo, ExternalSourceMuxInput, KeyframePair, MediaInfo, ProgressUpdate,
+    RemuxStats, TrackInfo, TrackKind,
 };
 use libc::{c_char, c_double, c_void};
 use llme_ffmpeg_sys as sys;
@@ -129,6 +129,20 @@ pub fn inspect_fd(input_fd: i32, filename_hint: &str) -> Result<MediaInfo, LlmeE
     let raw_long = c_buf_to_string(&raw.format_long_name);
     let (format_name, format_long_name) =
         crate::format::normalize_container_format(&raw_fmt, &raw_long, &file_name);
+    let mut chapters = Vec::with_capacity(raw.chapter_count.max(0) as usize);
+    if !raw.chapters.is_null() && raw.chapter_count > 0 {
+        // SAFETY: C allocated chapter_count contiguous LlmeChapterInfo structs.
+        let ch_slice =
+            unsafe { std::slice::from_raw_parts(raw.chapters, raw.chapter_count as usize) };
+        for ch in ch_slice {
+            chapters.push(ChapterInfo {
+                title: c_buf_to_string(&ch.title),
+                start_us: ch.start_us,
+                end_us: ch.end_us,
+            });
+        }
+    }
+
     let info = MediaInfo {
         file_name,
         format_name,
@@ -139,6 +153,7 @@ pub fn inspect_fd(input_fd: i32, filename_hint: &str) -> Result<MediaInfo, LlmeE
         chapter_count: raw.chapter_count,
         attachment_count: raw.attachment_count,
         tracks,
+        chapters,
     };
 
     // SAFETY: Frees C-allocated tracks buffer once copied into Rust Vec.
@@ -437,6 +452,112 @@ where
             req.output_fd,
             c_out_fmt.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             c_out_hint.as_ptr(),
+            cancel_ptr,
+            Some(progress_callback),
+            (&mut trampoline as *mut ProgressTrampoline<'_>).cast::<c_void>(),
+            &mut stats,
+            err_buf.as_mut_ptr(),
+            err_buf.len(),
+        )
+    };
+
+    if rc != sys::LLME_OK {
+        return Err(map_rc(rc, c_buf_to_string(&err_buf)));
+    }
+    Ok(RemuxStats {
+        bytes_written: stats.bytes_written,
+        packets_copied: stats.packets_copied,
+    })
+}
+
+pub fn find_keyframes_fd(
+    input_fd: i32,
+    filename_hint: &str,
+    video_stream_index: i32,
+    target_us: i64,
+) -> Result<KeyframePair, LlmeError> {
+    if input_fd < 0 {
+        return Err(LlmeError::InvalidArgument(
+            "Negative input file descriptor".to_string(),
+        ));
+    }
+    let c_hint = CString::new(filename_hint)
+        .map_err(|_| LlmeError::InvalidArgument("Filename contains null byte".to_string()))?;
+    let mut raw = sys::LlmeKeyframePair::default();
+    let mut err_buf = [0 as c_char; 512];
+
+    // SAFETY: Pointers remain valid for the duration of the synchronous FFI call.
+    let rc = unsafe {
+        sys::llme_find_keyframes_fd(
+            input_fd,
+            c_hint.as_ptr(),
+            video_stream_index,
+            target_us,
+            &mut raw,
+            err_buf.as_mut_ptr(),
+            err_buf.len(),
+        )
+    };
+    if rc != sys::LLME_OK {
+        return Err(map_rc(rc, c_buf_to_string(&err_buf)));
+    }
+    Ok(KeyframePair {
+        has_video: raw.has_video != 0,
+        is_exact: raw.is_exact != 0,
+        prev_keyframe_us: raw.prev_keyframe_us,
+        next_keyframe_us: raw.next_keyframe_us,
+    })
+}
+
+pub fn remux_range_fd<F>(
+    req: &RemuxRequest<'_>,
+    trim_start_us: i64,
+    trim_end_us: i64,
+    cancel: Option<&CancelToken>,
+    mut on_progress: F,
+) -> Result<RemuxStats, LlmeError>
+where
+    F: FnMut(ProgressUpdate),
+{
+    if req.keep_indices.is_empty() {
+        return Err(LlmeError::InvalidArgument(
+            "At least one track must be selected".to_string(),
+        ));
+    }
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(LlmeError::Cancelled);
+    }
+
+    let c_in_hint = CString::new(req.input_hint)
+        .map_err(|_| LlmeError::InvalidArgument("Input hint contains null byte".to_string()))?;
+    let c_out_hint = CString::new(req.output_hint)
+        .map_err(|_| LlmeError::InvalidArgument("Output hint contains null byte".to_string()))?;
+    let c_out_fmt = match req.output_format {
+        Some(f) if !f.is_empty() => Some(CString::new(f).map_err(|_| {
+            LlmeError::InvalidArgument("Output format contains null byte".to_string())
+        })?),
+        _ => None,
+    };
+
+    let mut trampoline = ProgressTrampoline {
+        cb: &mut on_progress,
+    };
+    let mut stats = sys::LlmeRemuxStats::default();
+    let mut err_buf = [0 as c_char; 512];
+    let cancel_ptr = cancel.map_or(std::ptr::null(), CancelToken::as_ptr);
+
+    // SAFETY: All pointers remain valid for the synchronous FFI call duration.
+    let rc = unsafe {
+        sys::llme_remux_range_fd(
+            req.input_fd,
+            c_in_hint.as_ptr(),
+            req.output_fd,
+            c_out_fmt.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            c_out_hint.as_ptr(),
+            req.keep_indices.as_ptr(),
+            req.keep_indices.len() as i32,
+            trim_start_us,
+            trim_end_us,
             cancel_ptr,
             Some(progress_callback),
             (&mut trampoline as *mut ProgressTrampoline<'_>).cast::<c_void>(),

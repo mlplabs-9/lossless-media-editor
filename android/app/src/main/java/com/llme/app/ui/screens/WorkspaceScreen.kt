@@ -45,6 +45,12 @@ import com.llme.app.R
 import com.llme.app.ui.ActiveMediaSession
 import com.llme.app.ui.ExternalTrackItem
 import com.llme.app.ui.components.formatShortDurUs
+import com.llme.bridge.FfiChapterInfo
+import com.llme.app.ui.components.formatHms
+import com.llme.app.ui.components.usToRoundedSec
+import com.llme.app.ui.components.TrimPanel
+import com.llme.app.ui.TrimStartSnap
+import com.llme.app.ui.TrimEndSnap
 import com.llme.app.ui.theme.CategoryColors
 import com.llme.bridge.FfiContainerCompatStatus
 import com.llme.bridge.FfiContainerOption
@@ -77,6 +83,14 @@ fun WorkspaceScreen(
     onToggleHideFolderPath: (Boolean) -> Unit,
     onToggleTrack: (Int) -> Unit,
     onExtractTrack: (FfiTrackInfo) -> Unit,
+    onTrimStartSec: (Long) -> Unit = {},
+    onTrimEndSec: (Long) -> Unit = {},
+    onTrimCommitStartKf: () -> Unit = {},
+    onTrimCommitEndKf: () -> Unit = {},
+    onTrimStartSnap: (TrimStartSnap) -> Unit = {},
+    onTrimEndSnap: (TrimEndSnap) -> Unit = {},
+    onTrimChapter: (FfiChapterInfo) -> Unit = {},
+    onTrimReset: () -> Unit = {},
     onSaveRemux: () -> Unit,
     onGoHome: () -> Unit
 ) {
@@ -203,7 +217,10 @@ fun WorkspaceScreen(
             ?: info.tracks.firstOrNull { it.kind == FfiTrackKind.VIDEO }?.fps
             ?: 0.0
     }
-    val hasFloatingBar = subTab == 1 || subTab == 2
+    val trimSummary = remember(session.trim, info.durationUs, hasVideoSelected) {
+        session.trim.computeSummary(info.durationUs, hasVideoSelected)
+    }
+    val hasFloatingBar = subTab == 1 || subTab == 2 || subTab == 3
 
     val reportText = remember(info, session.uri, hideFolderPath) {
         LlmeNative.formatReport(info, session.uri.toString(), hideFolderPath)
@@ -296,6 +313,7 @@ fun WorkspaceScreen(
                     WorkspaceSubTabs(
                         isTablet = isTablet,
                         subTab = subTab,
+                        isTrimActive = trimSummary.isTrimmed,
                         onSelectSubTab = onSelectSubTab
                     )
                 }
@@ -411,7 +429,7 @@ fun WorkspaceScreen(
                         }
                     }
 
-                    else -> {
+                    2 -> {
                         if (remuxCompat != null) {
                             item(key = "remux_hero") {
                                 RemuxTargetHeroCard(
@@ -440,24 +458,70 @@ fun WorkspaceScreen(
                             }
                         }
                     }
+
+                    3 -> {
+                        val estFullBytes = info.fileSize.coerceAtLeast(32L * 1024L)
+                        val estClipBytes = if (trimSummary.durationUs > 0L) {
+                            (estFullBytes * (trimSummary.clipUs.toDouble() / trimSummary.durationUs.toDouble()))
+                                .toLong()
+                                .coerceAtLeast(32L * 1024L)
+                        } else estFullBytes
+                        item(key = "trim_panel") {
+                            TrimPanel(
+                                isTablet = isTablet,
+                                darkTheme = darkTheme,
+                                trimState = session.trim,
+                                summary = trimSummary,
+                                estimatedClipBytes = estClipBytes,
+                                chapters = info.chapters,
+                                hasExternalConflict = trimSummary.isTrimmed && extCount > 0,
+                                onSetStartSec = onTrimStartSec,
+                                onSetEndSec = onTrimEndSec,
+                                onCommitStartKf = onTrimCommitStartKf,
+                                onCommitEndKf = onTrimCommitEndKf,
+                                onSetStartSnap = onTrimStartSnap,
+                                onSetEndSnap = onTrimEndSnap,
+                                onSelectChapter = onTrimChapter,
+                                onResetTrim = onTrimReset
+                            )
+                        }
+                    }
                 }
             }
         }
 
         if (hasFloatingBar) {
             val isRemuxTab = subTab == 2
-            val needsNewContainer = isRemuxTab && isSameAsSource && allUnchanged
-            val canSave = totalKept > 0 && totalIncompatCount == 0 && !needsNewContainer
+            val isTrimTab = subTab == 3
+            val trimExtConflict = trimSummary.isTrimmed && extCount > 0
+            val needsNewContainer = isRemuxTab && isSameAsSource && allUnchanged && !trimSummary.isTrimmed
+            val needsTrimChange = isTrimTab && !trimSummary.isTrimmed && isSameAsSource && allUnchanged
+            val canSave = totalKept > 0 &&
+                totalIncompatCount == 0 &&
+                trimSummary.isValid &&
+                !trimExtConflict &&
+                !needsNewContainer &&
+                !needsTrimChange
             val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
 
             val summaryText = when {
                 totalKept == 0 -> stringResource(R.string.select_at_least_one)
+                !trimSummary.isValid -> stringResource(R.string.trim_invalid_range)
+                trimExtConflict -> stringResource(R.string.trim_ext_conflict_notice)
                 totalIncompatCount > 0 -> stringResource(
                     R.string.remux_bar_blocked_fmt,
                     totalIncompatCount,
                     effExt.uppercase()
                 )
+                needsTrimChange -> stringResource(R.string.trim_no_change_hint)
                 needsNewContainer -> stringResource(R.string.remux_bar_pick)
+                isTrimTab || trimSummary.isTrimmed -> stringResource(
+                    R.string.trim_bar_summary_fmt,
+                    formatHms(usToRoundedSec(trimSummary.effStartUs, trimSummary.durationSec)),
+                    formatHms(usToRoundedSec(trimSummary.displayEndUs, trimSummary.durationSec)),
+                    formatShortDurUs(trimSummary.clipUs),
+                    effExt.uppercase()
+                )
                 !isSameAsSource && sourceExt.isNotBlank() && extCount > 0 -> stringResource(
                     R.string.ext_remux_bar_summary_fmt,
                     sourceExt.uppercase(),
@@ -477,15 +541,16 @@ fun WorkspaceScreen(
             }
 
             val summaryColor = when {
-                totalIncompatCount > 0 -> warnFg
+                !trimSummary.isValid -> MaterialTheme.colorScheme.error
+                totalIncompatCount > 0 || trimExtConflict -> warnFg
                 canSave -> MaterialTheme.colorScheme.onSurface
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
 
-            val ctaRes = if (isRemuxTab || !isSameAsSource) {
-                R.string.remux_save_btn
-            } else {
-                R.string.save_new_file
+            val ctaRes = when {
+                isTrimTab || trimSummary.isTrimmed -> R.string.trim_save_btn
+                isRemuxTab || !isSameAsSource -> R.string.remux_save_btn
+                else -> R.string.save_new_file
             }
 
             Box(
@@ -1586,6 +1651,7 @@ private fun StatCell(label: String, value: String, modifier: Modifier = Modifier
 private fun WorkspaceSubTabs(
     isTablet: Boolean,
     subTab: Int,
+    isTrimActive: Boolean,
     onSelectSubTab: (Int) -> Unit
 ) {
     Row(
@@ -1616,6 +1682,12 @@ private fun WorkspaceSubTabs(
             selected = subTab == 2,
             compact = !isTablet,
             onClick = { onSelectSubTab(2) }
+        )
+        SubTabPill(
+            label = if (isTrimActive) "${stringResource(R.string.tab_trim)} •" else stringResource(R.string.tab_trim),
+            selected = subTab == 3,
+            compact = !isTablet,
+            onClick = { onSelectSubTab(3) }
         )
     }
 }

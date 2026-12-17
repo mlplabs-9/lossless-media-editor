@@ -166,4 +166,39 @@
     <string name="switched_container_toast_fmt">Output container switched to %1$s</string>
     <string name="ext_bar_summary_fmt">%1$d tracks (+%2$d external) · %3$s</string>
     <string name="ext_remux_bar_summary_fmt">%1$s → %2$s · %3$d tracks (+%4$d ext)</string>
+
+    <!-- Lossless Trim (v0.5.0) -->
+    <string name="tab_trim">Trim</string>
+    <string name="trim_hero_title">Lossless Trim Range</string>
+    <string name="trim_hero_sub">Type exact HH:MM:SS timestamps — zero re-encoding, instant stream copy.</string>
+    <string name="trim_reset_btn">Reset</string>
+    <string name="trim_eff_cut">Effective cut</string>
+    <string name="trim_clip_dur">Clip duration</string>
+    <string name="trim_est_size">Est. output</string>
+    <string name="trim_start_title">Start Time (HH:MM:SS)</string>
+    <string name="trim_start_sub">Choose previous or next video keyframe around your start time.</string>
+    <string name="trim_end_title">End Time (HH:MM:SS)</string>
+    <string name="trim_end_sub">Exact (~1s) by default, or snap to a clean keyframe boundary.</string>
+    <string name="trim_kf_start_label">Start keyframe snap</string>
+    <string name="trim_kf_end_label">End cut precision</string>
+    <string name="trim_kf_scanning">Finding nearest keyframes…</string>
+    <string name="trim_prev_kf_fmt">◀ Prev KF · %1$s</string>
+    <string name="trim_next_kf_fmt">Next KF · %1$s ▶</string>
+    <string name="trim_exact_opt_fmt">Exact (~1s) · %1$s</string>
+    <string name="trim_on_kf_fmt">✓ Exact Keyframe · %1$s</string>
+    <string name="trim_exact_audio">✓ Audio-only · Exact 1s precision</string>
+    <string name="trim_start_help_prev_fmt">Starts %1$ds earlier so your selected scene is never clipped.</string>
+    <string name="trim_start_help_next_fmt">Starts %1$ds later to avoid extra lead-in before your mark.</string>
+    <string name="trim_end_help_exact">Cuts within ~1s of your typed time (safe B-frame handling).</string>
+    <string name="trim_end_help_prev_fmt">Ends %1$ds earlier on a strict GOP/keyframe boundary.</string>
+    <string name="trim_end_help_next_fmt">Ends %1$ds later on a strict GOP/keyframe boundary.</string>
+    <string name="trim_end_at_eof">✓ Keeps through the exact end of the file.</string>
+    <string name="trim_chapters_title">Quick-fill from Chapters</string>
+    <string name="trim_chapters_sub">Tap any chapter to fill Start &amp; End timestamps instantly.</string>
+    <string name="trim_invalid_range">End time must be greater than Start time.</string>
+    <string name="trim_no_change_hint">Adjust Start or End time above to trim this file losslessly.</string>
+    <string name="trim_ext_conflict_notice">Lossless Trim currently applies to primary tracks only. Remove added external tracks or reset trim to save.</string>
+    <string name="trim_bar_summary_fmt">%1$s → %2$s · %3$s · %4$s</string>
+    <string name="trim_save_btn">Trim &amp; Save</string>
+    <string name="trim_save_badge_fmt">Lossless trim: %1$s</string>
 </resources>

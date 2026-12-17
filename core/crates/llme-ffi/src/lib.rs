@@ -1,7 +1,8 @@
 use llme_core::{
-    CancelToken, ContainerCompatStatus, ContainerOption, DuplicatePlan, ExternalSourceMuxInput,
-    ExternalTrackMuxSpec, LlmeError, MediaInfo, MuxRequest, OutputFolder, OutputPlan,
-    ProgressUpdate, RemuxCompatibility, RemuxRequest, RemuxStats, TrackInfo, TrackKind,
+    CancelToken, ChapterInfo, ContainerCompatStatus, ContainerOption, DuplicatePlan,
+    ExternalSourceMuxInput, ExternalTrackMuxSpec, KeyframePair, LlmeError, MediaInfo, MuxRequest,
+    OutputFolder, OutputPlan, ProgressUpdate, RemuxCompatibility, RemuxRequest, RemuxStats,
+    TrackInfo, TrackKind,
 };
 use std::sync::Arc;
 
@@ -160,6 +161,52 @@ impl From<FfiTrackInfo> for TrackInfo {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChapterInfo {
+    pub title: String,
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
+impl From<ChapterInfo> for FfiChapterInfo {
+    fn from(c: ChapterInfo) -> Self {
+        Self {
+            title: c.title,
+            start_us: c.start_us,
+            end_us: c.end_us,
+        }
+    }
+}
+
+impl From<FfiChapterInfo> for ChapterInfo {
+    fn from(c: FfiChapterInfo) -> Self {
+        Self {
+            title: c.title,
+            start_us: c.start_us,
+            end_us: c.end_us,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiKeyframePair {
+    pub has_video: bool,
+    pub is_exact: bool,
+    pub prev_keyframe_us: i64,
+    pub next_keyframe_us: i64,
+}
+
+impl From<KeyframePair> for FfiKeyframePair {
+    fn from(k: KeyframePair) -> Self {
+        Self {
+            has_video: k.has_video,
+            is_exact: k.is_exact,
+            prev_keyframe_us: k.prev_keyframe_us,
+            next_keyframe_us: k.next_keyframe_us,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiMediaInfo {
     pub file_name: String,
     pub format_name: String,
@@ -170,6 +217,7 @@ pub struct FfiMediaInfo {
     pub chapter_count: i32,
     pub attachment_count: i32,
     pub tracks: Vec<FfiTrackInfo>,
+    pub chapters: Vec<FfiChapterInfo>,
 }
 
 impl From<MediaInfo> for FfiMediaInfo {
@@ -184,6 +232,7 @@ impl From<MediaInfo> for FfiMediaInfo {
             chapter_count: m.chapter_count,
             attachment_count: m.attachment_count,
             tracks: m.tracks.into_iter().map(Into::into).collect(),
+            chapters: m.chapters.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -200,6 +249,7 @@ impl From<FfiMediaInfo> for MediaInfo {
             chapter_count: m.chapter_count,
             attachment_count: m.attachment_count,
             tracks: m.tracks.into_iter().map(Into::into).collect(),
+            chapters: m.chapters.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -616,6 +666,51 @@ pub fn llme_evaluate_mux_compatibility(
 #[uniffi::export]
 pub fn llme_guess_language_from_filename(filename: String) -> String {
     llme_core::guess_language_from_filename(&filename)
+}
+
+#[uniffi::export]
+pub fn llme_find_keyframes_fd(
+    input_fd: i32,
+    filename_hint: String,
+    video_stream_index: i32,
+    target_us: i64,
+) -> Result<FfiKeyframePair, FfiLlmeError> {
+    llme_core::find_keyframes_fd(input_fd, &filename_hint, video_stream_index, target_us)
+        .map(Into::into)
+        .map_err(Into::into)
+}
+
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn llme_remux_range_fd(
+    input_fd: i32,
+    input_hint: String,
+    output_fd: i32,
+    output_format: Option<String>,
+    output_hint: String,
+    keep_indices: Vec<i32>,
+    trim_start_us: i64,
+    trim_end_us: i64,
+    cancel: Option<Arc<LlmeCancelHandle>>,
+    callback: Option<Box<dyn LlmeProgressCallback>>,
+) -> Result<FfiRemuxStats, FfiLlmeError> {
+    let req = RemuxRequest {
+        input_fd,
+        input_hint: &input_hint,
+        output_fd,
+        output_format: output_format.as_deref(),
+        output_hint: &output_hint,
+        keep_indices: &keep_indices,
+    };
+    let token_ref = cancel.as_deref().map(|c| &c.inner);
+
+    llme_core::remux_range_fd(&req, trim_start_us, trim_end_us, token_ref, |upd| {
+        if let Some(ref cb) = callback {
+            cb.on_progress(upd.into());
+        }
+    })
+    .map(Into::into)
+    .map_err(Into::into)
 }
 
 #[uniffi::export]

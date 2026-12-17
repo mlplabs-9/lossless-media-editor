@@ -45,6 +45,14 @@ pub struct LlmeTrackInfo {
 }
 
 #[repr(C)]
+#[derive(Debug, Clone)]
+pub struct LlmeChapterInfo {
+    pub title: [c_char; 256],
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
+#[repr(C)]
 #[derive(Debug)]
 pub struct LlmeMediaInfo {
     pub format_name: [c_char; 64],
@@ -56,6 +64,16 @@ pub struct LlmeMediaInfo {
     pub attachment_count: i32,
     pub track_count: i32,
     pub tracks: *mut LlmeTrackInfo,
+    pub chapters: *mut LlmeChapterInfo,
+}
+
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LlmeKeyframePair {
+    pub has_video: i32,
+    pub is_exact: i32,
+    pub prev_keyframe_us: i64,
+    pub next_keyframe_us: i64,
 }
 
 impl Default for LlmeMediaInfo {
@@ -140,6 +158,34 @@ extern "C" {
         output_fd: i32,
         output_format: *const c_char,
         output_hint: *const c_char,
+        cancel_flag: *const i32,
+        progress_cb: LlmeProgressFn,
+        user_data: *mut c_void,
+        out_stats: *mut LlmeRemuxStats,
+        err_buf: *mut c_char,
+        err_buf_len: size_t,
+    ) -> i32;
+
+    pub fn llme_find_keyframes_fd(
+        input_fd: i32,
+        filename_hint: *const c_char,
+        video_stream_index: i32,
+        target_us: i64,
+        out_pair: *mut LlmeKeyframePair,
+        err_buf: *mut c_char,
+        err_buf_len: size_t,
+    ) -> i32;
+
+    pub fn llme_remux_range_fd(
+        input_fd: i32,
+        input_hint: *const c_char,
+        output_fd: i32,
+        output_format: *const c_char,
+        output_hint: *const c_char,
+        keep_indices: *const i32,
+        keep_count: i32,
+        trim_start_us: i64,
+        trim_end_us: i64,
         cancel_flag: *const i32,
         progress_cb: LlmeProgressFn,
         user_data: *mut c_void,

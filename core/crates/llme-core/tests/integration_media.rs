@@ -605,3 +605,192 @@ fn external_muxin_audio_sub_delay_fps_clamp_and_video_import() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lossless_trim_keyframes_chapters_and_audio_exact() {
+    use llme_core::{find_keyframes_fd, remux_range_fd, RemuxRequest};
+    use std::os::fd::AsRawFd;
+
+    let dir = temp_test_dir("trim_kf");
+    let meta_path = dir.join("chapters.txt");
+    fs::write(
+        &meta_path,
+        ";FFMETADATA1\n\
+[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=3000\ntitle=Intro Scene\n\
+[CHAPTER]\nTIMEBASE=1/1000\nSTART=3000\nEND=6000\ntitle=Main Action\n",
+    )
+    .unwrap();
+
+    // Generate 6-second MKV with deterministic 2-second keyframes (gop=60 @ 30fps) + 2 chapters
+    let src_mkv = dir.join("trim_src.mkv");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=30:duration=6",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=6",
+            "-i",
+            meta_path.to_str().unwrap(),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map_metadata",
+            "2",
+            "-c:v",
+            "libx264",
+            "-g",
+            "60",
+            "-keyint_min",
+            "60",
+            "-sc_threshold",
+            "0",
+            "-c:a",
+            "aac",
+            src_mkv.to_str().unwrap(),
+        ])
+        .status()
+        .expect("ffmpeg must be installed");
+    assert!(status.success(), "failed to generate trim_src.mkv");
+
+    // 1. Verify chapters are probed cleanly
+    let probed = inspect_path(&src_mkv).expect("probe trim_src.mkv");
+    assert_eq!(probed.chapters.len(), 2);
+    assert_eq!(probed.chapters[0].title, "Intro Scene");
+    assert_eq!(probed.chapters[1].title, "Main Action");
+    assert!((probed.chapters[1].start_us - 3_000_000).abs() <= 200_000);
+
+    // 2. Verify Prev & Next Keyframe lookup around 2.5s (keyframes at 0s, 2s, 4s)
+    {
+        let f = fs::File::open(&src_mkv).unwrap();
+        let kf = find_keyframes_fd(f.as_raw_fd(), "trim_src.mkv", -1, 2_500_000)
+            .expect("find_keyframes_fd succeeds");
+        assert!(kf.has_video);
+        assert!(!kf.is_exact, "2.5s should lie between 2s and 4s keyframes");
+        assert!(
+            (kf.prev_keyframe_us - 2_000_000).abs() <= 250_000,
+            "prev_kf={}",
+            kf.prev_keyframe_us
+        );
+        assert!(
+            (kf.next_keyframe_us - 4_000_000).abs() <= 250_000,
+            "next_kf={}",
+            kf.next_keyframe_us
+        );
+    }
+
+    // 3. Trim from Prev KF (2s) to 4.5s and verify monotonic progress + trimmed duration
+    let trimmed_mkv = dir.join("trimmed.mkv");
+    {
+        let in_f = fs::File::open(&src_mkv).unwrap();
+        let out_f = fs::File::create(&trimmed_mkv).unwrap();
+        let req = RemuxRequest {
+            input_fd: in_f.as_raw_fd(),
+            input_hint: "trim_src.mkv",
+            output_fd: out_f.as_raw_fd(),
+            output_format: Some("matroska"),
+            output_hint: "trimmed.mkv",
+            keep_indices: &[0, 1],
+        };
+        let mut last_pct = -1.0f64;
+        let stats = remux_range_fd(&req, 2_000_000, 4_500_000, None, |u| {
+            assert!(u.progress_pct + 1e-9 >= last_pct);
+            last_pct = u.progress_pct;
+        })
+        .expect("remux_range_fd video trim succeeds");
+        assert!(stats.packets_copied > 10);
+        assert!((last_pct - 100.0).abs() < 1e-6);
+    }
+
+    let trimmed_info = inspect_path(&trimmed_mkv).expect("probe trimmed.mkv");
+    assert_eq!(trimmed_info.video_count(), 1);
+    assert_eq!(trimmed_info.audio_count(), 1);
+    assert!(
+        trimmed_info.duration_us >= 1_800_000 && trimmed_info.duration_us <= 3_200_000,
+        "expected ~2.5s trimmed clip, got {} us",
+        trimmed_info.duration_us
+    );
+
+    // 3b. Verify Next KF trim (starting at 4s on 6s clip -> ~2s output, never earlier 2s KF)
+    let trimmed_next = dir.join("trimmed_next_kf.mkv");
+    {
+        let in_f = fs::File::open(&src_mkv).unwrap();
+        let out_f = fs::File::create(&trimmed_next).unwrap();
+        let req = RemuxRequest {
+            input_fd: in_f.as_raw_fd(),
+            input_hint: "trim_src.mkv",
+            output_fd: out_f.as_raw_fd(),
+            output_format: Some("matroska"),
+            output_hint: "trimmed_next_kf.mkv",
+            keep_indices: &[0, 1],
+        };
+        remux_range_fd(&req, 4_000_000, 0, None, |_| {})
+            .expect("Next KF trim succeeds");
+    }
+    let next_info = inspect_path(&trimmed_next).expect("probe trimmed_next_kf.mkv");
+    assert!(
+        next_info.duration_us >= 1_500_000 && next_info.duration_us <= 2_600_000,
+        "expected ~2s Next-KF trimmed clip, got {} us",
+        next_info.duration_us
+    );
+
+    // 4. Audio-only exact 1s trim (1s -> 4s on 6s M4A)
+    let src_m4a = dir.join("audio_only.m4a");
+    let st_a = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=520:sample_rate=48000:duration=6",
+            "-c:a",
+            "aac",
+            src_m4a.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(st_a.success());
+
+    {
+        let af = fs::File::open(&src_m4a).unwrap();
+        let kf_a = find_keyframes_fd(af.as_raw_fd(), "audio_only.m4a", -1, 2_500_000).unwrap();
+        assert!(!kf_a.has_video);
+        assert!(kf_a.is_exact);
+    }
+
+    let trimmed_m4a = dir.join("audio_trimmed.m4a");
+    {
+        let in_f = fs::File::open(&src_m4a).unwrap();
+        let out_f = fs::File::create(&trimmed_m4a).unwrap();
+        let req = RemuxRequest {
+            input_fd: in_f.as_raw_fd(),
+            input_hint: "audio_only.m4a",
+            output_fd: out_f.as_raw_fd(),
+            output_format: Some("ipod"),
+            output_hint: "audio_trimmed.m4a",
+            keep_indices: &[0],
+        };
+        remux_range_fd(&req, 1_000_000, 4_000_000, None, |_| {}).expect("audio-only trim succeeds");
+    }
+    let a_info = inspect_path(&trimmed_m4a).expect("probe audio_trimmed.m4a");
+    assert!(
+        a_info.duration_us >= 2_600_000 && a_info.duration_us <= 3_400_000,
+        "expected ~3s trimmed audio, got {} us",
+        a_info.duration_us
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

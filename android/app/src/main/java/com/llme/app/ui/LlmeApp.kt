@@ -939,6 +939,14 @@ private fun ScreenHost(
             onToggleHideFolderPath = viewModel::setHideFolderPath,
             onToggleTrack = viewModel::toggleTrackSelection,
             onExtractTrack = viewModel::openExtractSaveDialog,
+            onTrimStartSec = viewModel::updateTrimStartSec,
+            onTrimEndSec = viewModel::updateTrimEndSec,
+            onTrimCommitStartKf = viewModel::commitTrimStartKfNow,
+            onTrimCommitEndKf = viewModel::commitTrimEndKfNow,
+            onTrimStartSnap = viewModel::setTrimStartSnap,
+            onTrimEndSnap = viewModel::setTrimEndSnap,
+            onTrimChapter = viewModel::applyTrimChapter,
+            onTrimReset = viewModel::resetTrimRange,
             onSaveRemux = viewModel::openRemuxSaveDialog,
             onGoHome = { viewModel.selectTab(AppTab.HOME) }
             )

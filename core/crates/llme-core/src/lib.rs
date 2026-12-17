@@ -4,15 +4,18 @@ pub mod format;
 pub mod model;
 pub mod naming;
 
-pub use engine::{ffmpeg_version, inspect_fd, mux_fds, remux_fd, MuxRequest, RemuxRequest};
+pub use engine::{
+    ffmpeg_version, find_keyframes_fd, inspect_fd, mux_fds, remux_fd, remux_range_fd, MuxRequest,
+    RemuxRequest,
+};
 #[cfg(unix)]
 pub use engine::{inspect_path, remux_path};
 pub use error::LlmeError;
 pub use format::{format_bitrate, format_bytes, format_duration, format_mediainfo_report};
 pub use model::{
-    CancelToken, ContainerCompatStatus, ContainerOption, DuplicatePlan, ExternalSourceMuxInput,
-    ExternalTrackMuxSpec, MediaInfo, OutputFolder, OutputPlan, ProgressUpdate, RemuxCompatibility,
-    RemuxStats, TrackInfo, TrackKind,
+    CancelToken, ChapterInfo, ContainerCompatStatus, ContainerOption, DuplicatePlan,
+    ExternalSourceMuxInput, ExternalTrackMuxSpec, KeyframePair, MediaInfo, OutputFolder,
+    OutputPlan, ProgressUpdate, RemuxCompatibility, RemuxStats, TrackInfo, TrackKind,
 };
 pub use naming::{
     evaluate_mux_compatibility, evaluate_remux_compatibility, guess_language_from_filename,
@@ -184,6 +187,7 @@ mod tests {
             overall_bitrate: 8_000_000,
             chapter_count: 0,
             attachment_count: 0,
+            chapters: Vec::new(),
             tracks: vec![pcm_track.clone(), pgs_track.clone()],
         };
         let wav_plan = plan_extract_output(&info, &pcm_track);
@@ -407,6 +411,7 @@ mod tests {
             overall_bitrate: 1_280_000,
             chapter_count: 0,
             attachment_count: 0,
+            chapters: Vec::new(),
             tracks: vec![],
         };
         let shown = format_mediainfo_report(&info, Some("/sdcard/Private/demo.mkv"), false);
@@ -452,6 +457,7 @@ mod tests {
             overall_bitrate: 800_000,
             chapter_count: 0,
             attachment_count: 0,
+            chapters: Vec::new(),
             tracks: vec![
                 mk_track(0, TrackKind::Video, "hevc"),
                 mk_track(1, TrackKind::Audio, "aac"),
@@ -522,6 +528,7 @@ mod tests {
             overall_bitrate: 800_000,
             chapter_count: 0,
             attachment_count: 0,
+            chapters: Vec::new(),
             tracks: vec![
                 mk_track(0, TrackKind::Video, "h264"),
                 mk_track(1, TrackKind::Audio, "aac"),

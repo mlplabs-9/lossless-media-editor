@@ -57,6 +57,12 @@ typedef struct {
 } LlmeTrackInfo;
 
 typedef struct {
+    char title[256];
+    int64_t start_us;
+    int64_t end_us;
+} LlmeChapterInfo;
+
+typedef struct {
     char format_name[64];
     char format_long_name[128];
     int64_t duration_us;
@@ -66,7 +72,15 @@ typedef struct {
     int32_t attachment_count;
     int32_t track_count;
     LlmeTrackInfo *tracks;
+    LlmeChapterInfo *chapters;
 } LlmeMediaInfo;
+
+typedef struct {
+    int32_t has_video;
+    int32_t is_exact;
+    int64_t prev_keyframe_us;
+    int64_t next_keyframe_us;
+} LlmeKeyframePair;
 
 typedef struct {
     uint64_t bytes_written;
@@ -135,6 +149,34 @@ int32_t llme_mux_fds(
     int32_t output_fd,
     const char *output_format,
     const char *output_hint,
+    const volatile int32_t *cancel_flag,
+    LlmeProgressFn progress_cb,
+    void *user_data,
+    LlmeRemuxStats *out_stats,
+    char *err_buf,
+    size_t err_buf_len
+);
+
+int32_t llme_find_keyframes_fd(
+    int32_t input_fd,
+    const char *filename_hint,
+    int32_t video_stream_index,
+    int64_t target_us,
+    LlmeKeyframePair *out_pair,
+    char *err_buf,
+    size_t err_buf_len
+);
+
+int32_t llme_remux_range_fd(
+    int32_t input_fd,
+    const char *input_hint,
+    int32_t output_fd,
+    const char *output_format,
+    const char *output_hint,
+    const int32_t *keep_indices,
+    int32_t keep_count,
+    int64_t trim_start_us,
+    int64_t trim_end_us,
     const volatile int32_t *cancel_flag,
     LlmeProgressFn progress_cb,
     void *user_data,

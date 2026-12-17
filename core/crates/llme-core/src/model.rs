@@ -37,6 +37,21 @@ pub struct TrackInfo {
     pub is_bitmap_subtitle: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChapterInfo {
+    pub title: String,
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyframePair {
+    pub has_video: bool,
+    pub is_exact: bool,
+    pub prev_keyframe_us: i64,
+    pub next_keyframe_us: i64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaInfo {
     pub file_name: String,
@@ -48,6 +63,7 @@ pub struct MediaInfo {
     pub chapter_count: i32,
     pub attachment_count: i32,
     pub tracks: Vec<TrackInfo>,
+    pub chapters: Vec<ChapterInfo>,
 }
 
 impl MediaInfo {

@@ -22,6 +22,9 @@ import com.llme.bridge.llmePlanMuxOutputWithTarget
 import com.llme.bridge.llmePlanRemuxOutput
 import com.llme.bridge.llmePlanRemuxOutputWithTarget
 import com.llme.bridge.llmeRemuxFd
+import com.llme.bridge.llmeRemuxRangeFd
+import com.llme.bridge.llmeFindKeyframesFd
+import com.llme.bridge.FfiKeyframePair
 import com.llme.bridge.llmeResolveDuplicateName
 import com.llme.bridge.llmeSanitizeFilename
 
@@ -58,6 +61,43 @@ object LlmeNative {
     ): FfiRemuxStats {
         ensureLoaded()
         return llmeRemuxFd(request, cancel, callback)
+    }
+
+    fun findKeyframesFd(
+        fd: Int,
+        fileName: String,
+        videoStreamIndex: Int,
+        targetUs: Long
+    ): FfiKeyframePair {
+        ensureLoaded()
+        return llmeFindKeyframesFd(fd, fileName, videoStreamIndex, targetUs)
+    }
+
+    fun remuxRangeFd(
+        inputFd: Int,
+        inputHint: String,
+        outputFd: Int,
+        outputFormat: String?,
+        outputHint: String,
+        keepIndices: List<Int>,
+        trimStartUs: Long,
+        trimEndUs: Long,
+        cancel: LlmeCancelHandle?,
+        callback: LlmeProgressCallback?
+    ): FfiRemuxStats {
+        ensureLoaded()
+        return llmeRemuxRangeFd(
+            inputFd,
+            inputHint,
+            outputFd,
+            outputFormat,
+            outputHint,
+            keepIndices,
+            trimStartUs,
+            trimEndUs,
+            cancel,
+            callback
+        )
     }
 
     fun muxFds(

@@ -166,4 +166,39 @@
     <string name="switched_container_toast_fmt">आउटपुट कंटेनर %1$s में बदला गया</string>
     <string name="ext_bar_summary_fmt">%1$d ट्रैक (+%2$d बाहरी) · %3$s</string>
     <string name="ext_remux_bar_summary_fmt">%1$s → %2$s · %3$d ट्रैक (+%4$d बाहरी)</string>
+
+    <!-- लॉसलेस ट्रिम (v0.5.0) -->
+    <string name="tab_trim">ट्रिम</string>
+    <string name="trim_hero_title">लॉसलेस ट्रिम रेंज</string>
+    <string name="trim_hero_sub">सीधे HH:MM:SS टाइमस्टैम्प डालें — बिना री-एन्कोडिंग, तुरंत स्ट्रीम कॉपी।</string>
+    <string name="trim_reset_btn">रीसेट</string>
+    <string name="trim_eff_cut">असली कट रेंज</string>
+    <string name="trim_clip_dur">क्लिप अवधि</string>
+    <string name="trim_est_size">अनुमानित साइज़</string>
+    <string name="trim_start_title">शुरुआती समय (HH:MM:SS)</string>
+    <string name="trim_start_sub">अपने समय के नज़दीकी पिछला या अगला वीडियो Keyframe चुनें।</string>
+    <string name="trim_end_title">अंतिम समय (HH:MM:SS)</string>
+    <string name="trim_end_sub">डिफ़ॉल्ट सटीक (~1s) कट, या साफ़ Keyframe सीमा चुनें।</string>
+    <string name="trim_kf_start_label">Start Keyframe विकल्प</string>
+    <string name="trim_kf_end_label">End कट विकल्प</string>
+    <string name="trim_kf_scanning">नज़दीकी Keyframe खोजे जा रहे हैं…</string>
+    <string name="trim_prev_kf_fmt">◀ पिछला KF · %1$s</string>
+    <string name="trim_next_kf_fmt">अगला KF · %1$s ▶</string>
+    <string name="trim_exact_opt_fmt">सटीक (~1s) · %1$s</string>
+    <string name="trim_on_kf_fmt">✓ सटीक Keyframe · %1$s</string>
+    <string name="trim_exact_audio">✓ ऑडियो फ़ाइल · पक्की 1 सेकंड एक्यूरेसी</string>
+    <string name="trim_start_help_prev_fmt">%1$ds पहले से कट शुरू होगा ताकि आपका ज़रूरी सीन न कटे।</string>
+    <string name="trim_start_help_next_fmt">%1$ds आगे से कट शुरू होगा ताकि पहले का फालतू हिस्सा न आए।</string>
+    <string name="trim_end_help_exact">आपके लिखे समय के ~1 सेकंड के भीतर सुरक्षित कट लगेगा।</string>
+    <string name="trim_end_help_prev_fmt">%1$ds पहले साफ़ Keyframe/GOP सीमा पर वीडियो ख़त्म होगा।</string>
+    <string name="trim_end_help_next_fmt">%1$ds आगे साफ़ Keyframe/GOP सीमा पर वीडियो ख़त्म होगा।</string>
+    <string name="trim_end_at_eof">✓ फ़ाइल के बिल्कुल अंत तक पूरा हिस्सा रखा जाएगा।</string>
+    <string name="trim_chapters_title">चैप्टर से तुरंत भरें</string>
+    <string name="trim_chapters_sub">किसी भी चैप्टर पर टैप करते ही Start व End समय अपने आप भर जाएगा।</string>
+    <string name="trim_invalid_range">अंतिम समय (End) शुरुआती समय (Start) से बड़ा होना चाहिए।</string>
+    <string name="trim_no_change_hint">लॉसलेस ट्रिम करने के लिए ऊपर Start या End समय बदलें।</string>
+    <string name="trim_ext_conflict_notice">लॉसलेस ट्रिम अभी केवल मुख्य ट्रैक्स पर लागू होता है। सेव करने के लिए जोड़े गए बाहरी ट्रैक हटाएँ या ट्रिम रीसेट करें।</string>
+    <string name="trim_bar_summary_fmt">%1$s → %2$s · %3$s · %4$s</string>
+    <string name="trim_save_btn">ट्रिम व सेव</string>
+    <string name="trim_save_badge_fmt">लॉसलेस ट्रिम: %1$s</string>
 </resources>

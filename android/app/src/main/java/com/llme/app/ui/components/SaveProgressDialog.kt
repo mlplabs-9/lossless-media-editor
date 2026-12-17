@@ -216,6 +216,22 @@ private fun SaveOverlayContent(
                     }
                 }
 
+                sheetState.trimLabel?.let { tLabel ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = okBg,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.trim_save_badge_fmt, tLabel),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = okFg,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+
                 if (sheetState.externalAddedCount > 0) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),

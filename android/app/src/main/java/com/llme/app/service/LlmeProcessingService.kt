@@ -63,6 +63,8 @@ data class ProcessingJobConfig(
     val estimatedOutputBytes: Long,
     val keepIndices: List<Int>,
     val externalInputs: List<ExternalSourceJobInput> = emptyList(),
+    val trimStartUs: Long = 0L,
+    val trimEndUs: Long = 0L,
     val muxerFormat: String,
     val extension: String,
     val baseName: String,
@@ -308,7 +310,20 @@ class LlmeProcessingService : Service() {
             }
 
             val stats = inPfd.use { srcFd ->
-                if (config.externalInputs.isEmpty()) {
+                if (config.externalInputs.isEmpty() && (config.trimStartUs > 0L || config.trimEndUs > 0L)) {
+                    LlmeNative.remuxRangeFd(
+                        inputFd = srcFd.fd,
+                        inputHint = config.inputFileName,
+                        outputFd = outObj.pfd.fd,
+                        outputFormat = config.muxerFormat,
+                        outputHint = outObj.displayName,
+                        keepIndices = config.keepIndices,
+                        trimStartUs = config.trimStartUs,
+                        trimEndUs = config.trimEndUs,
+                        cancel = cancelHandle,
+                        callback = progressCallback
+                    )
+                } else if (config.externalInputs.isEmpty()) {
                     val req = FfiRemuxRequest(
                         inputFd = srcFd.fd,
                         inputHint = config.inputFileName,

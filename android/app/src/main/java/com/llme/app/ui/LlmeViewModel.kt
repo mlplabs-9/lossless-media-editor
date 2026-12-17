@@ -4,6 +4,7 @@ import com.llme.bridge.FfiKeyframePair
 import com.llme.bridge.FfiChapterInfo
 import com.llme.app.ui.components.formatShortDurUs
 import com.llme.app.ui.components.formatHms
+import com.llme.app.ui.components.usToRoundedSec
 
 import android.app.Application
 import android.net.Uri
@@ -104,7 +105,7 @@ data class TrimSummary(
     val durationSec: Long,
     val hasVideo: Boolean,
     val effStartUs: Long,
-    val effEndUs: Long,
+    val effEndUs: Long?,
     val displayEndUs: Long,
     val clipUs: Long,
     val isTrimmed: Boolean,
@@ -136,6 +137,7 @@ data class TrimSessionState(
 
         val effStartUs = when {
             clampedStartSec <= 0L -> 0L
+            clampedStartSec >= durSec -> safeDurUs
             !hasVideo -> clampedStartSec * 1_000_000L
             startKf != null && startKf.hasVideo -> {
                 if (startKf.isExact) {
@@ -155,8 +157,9 @@ data class TrimSessionState(
             else -> clampedStartSec * 1_000_000L
         }.coerceIn(0L, safeDurUs)
 
-        val effEndUs = when {
-            clampedEndSec >= durSec -> 0L
+        val effEndUs: Long? = when {
+            clampedEndSec >= durSec -> null
+            clampedEndSec <= 0L -> 0L
             !hasVideo || endSnap == TrimEndSnap.EXACT -> clampedEndSec * 1_000_000L
             endKf != null && endKf.hasVideo && !endKf.isExact -> {
                 when (endSnap) {
@@ -166,12 +169,16 @@ data class TrimSessionState(
                 }
             }
             else -> clampedEndSec * 1_000_000L
-        }.coerceIn(0L, safeDurUs)
+        }?.coerceIn(0L, safeDurUs)
 
-        val displayEndUs = if (effEndUs > 0L) effEndUs else safeDurUs
-        val isValid = displayEndUs > effStartUs
+        val displayEndUs = effEndUs ?: safeDurUs
         val clipUs = (displayEndUs - effStartUs).coerceAtLeast(0L)
-        val isTrimmed = effStartUs > 0L || (effEndUs > 0L && effEndUs < safeDurUs)
+        val minClipUs = if (safeDurUs >= 1_000_000L) 500_000L else 1L
+        val isValid = clampedStartSec < durSec &&
+            clampedEndSec > 0L &&
+            displayEndUs > effStartUs &&
+            clipUs >= minClipUs
+        val isTrimmed = effStartUs > 0L || effEndUs != null
         return TrimSummary(
             durationUs = safeDurUs,
             durationSec = durSec,
@@ -624,20 +631,21 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         val hasVideo = session.info.tracks.any {
             it.kind == FfiTrackKind.VIDEO && it.streamIndex in session.selectedTrackIndices
         }
+        val needsKf = hasVideo && clamped > 0L && clamped < durSec
         _uiState.update { state ->
             val cur = state.activeSession ?: return@update state
             state.copy(
                 activeSession = cur.copy(
                     trim = cur.trim.copy(
                         startSec = clamped,
-                        startKf = if (!hasVideo || clamped == 0L) null else cur.trim.startKf,
-                        isLoadingStartKf = hasVideo && clamped > 0L && clamped < durSec
+                        startKf = null,
+                        isLoadingStartKf = needsKf
                     )
                 )
             )
         }
-        if (hasVideo && clamped > 0L && clamped < durSec) {
-            scheduleKeyframeLookup(isStart = true, targetSec = clamped)
+        if (needsKf) {
+            scheduleKeyframeLookup(isStart = true, targetSec = clamped, debounceMs = 180L)
         } else {
             startKfJob?.cancel()
         }
@@ -650,22 +658,47 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         val hasVideo = session.info.tracks.any {
             it.kind == FfiTrackKind.VIDEO && it.streamIndex in session.selectedTrackIndices
         }
+        val needsKf = hasVideo && clamped > 0L && clamped < durSec
         _uiState.update { state ->
             val cur = state.activeSession ?: return@update state
             state.copy(
                 activeSession = cur.copy(
                     trim = cur.trim.copy(
                         endSec = clamped,
-                        endKf = if (!hasVideo || clamped >= durSec) null else cur.trim.endKf,
-                        isLoadingEndKf = hasVideo && clamped > 0L && clamped < durSec
+                        endKf = null,
+                        isLoadingEndKf = needsKf
                     )
                 )
             )
         }
-        if (hasVideo && clamped > 0L && clamped < durSec) {
-            scheduleKeyframeLookup(isStart = false, targetSec = clamped)
+        if (needsKf) {
+            scheduleKeyframeLookup(isStart = false, targetSec = clamped, debounceMs = 180L)
         } else {
             endKfJob?.cancel()
+        }
+    }
+
+    fun commitTrimStartKfNow() {
+        val session = _uiState.value.activeSession ?: return
+        val durSec = (session.info.durationUs / 1_000_000L).coerceAtLeast(1L)
+        val hasVideo = session.info.tracks.any {
+            it.kind == FfiTrackKind.VIDEO && it.streamIndex in session.selectedTrackIndices
+        }
+        val sec = session.trim.startSec.coerceIn(0L, durSec)
+        if (hasVideo && sec > 0L && sec < durSec && session.trim.startKf == null) {
+            scheduleKeyframeLookup(isStart = true, targetSec = sec, debounceMs = 0L)
+        }
+    }
+
+    fun commitTrimEndKfNow() {
+        val session = _uiState.value.activeSession ?: return
+        val durSec = (session.info.durationUs / 1_000_000L).coerceAtLeast(1L)
+        val hasVideo = session.info.tracks.any {
+            it.kind == FfiTrackKind.VIDEO && it.streamIndex in session.selectedTrackIndices
+        }
+        val sec = session.trim.endSec.coerceIn(0L, durSec)
+        if (hasVideo && sec > 0L && sec < durSec && session.trim.endKf == null) {
+            scheduleKeyframeLookup(isStart = false, targetSec = sec, debounceMs = 0L)
         }
     }
 
@@ -716,7 +749,7 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun scheduleKeyframeLookup(isStart: Boolean, targetSec: Long) {
+    private fun scheduleKeyframeLookup(isStart: Boolean, targetSec: Long, debounceMs: Long = 180L) {
         val sessionSnapshot = _uiState.value.activeSession ?: return
         val videoIdx = sessionSnapshot.info.tracks
             .firstOrNull { it.kind == FfiTrackKind.VIDEO && it.streamIndex in sessionSnapshot.selectedTrackIndices }
@@ -725,7 +758,7 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             ?: -1
 
         val job = viewModelScope.launch {
-            delay(140L)
+            if (debounceMs > 0L) delay(debounceMs)
             val pair = withContext(Dispatchers.IO) {
                 runCatching {
                     val pfd = appContext.contentResolver.openFileDescriptor(sessionSnapshot.uri, "r")
@@ -832,8 +865,8 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         val extAdded = session.externalTracks.size
         val extSynced = session.externalTracks.count { it.hasSyncAdjustment() }
         val trimLabel = if (trimSummary.isTrimmed) {
-            val sHms = formatHms(trimSummary.effStartUs / 1_000_000L)
-            val eHms = formatHms(trimSummary.displayEndUs / 1_000_000L)
+            val sHms = formatHms(usToRoundedSec(trimSummary.effStartUs, trimSummary.durationSec))
+            val eHms = formatHms(usToRoundedSec(trimSummary.displayEndUs, trimSummary.durationSec))
             "$sHms → $eHms (${formatShortDurUs(trimSummary.clipUs)})"
         } else {
             null
@@ -848,7 +881,7 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             externalAddedCount = extAdded,
             externalSyncedCount = extSynced,
             trimStartUs = if (trimSummary.isTrimmed) trimSummary.effStartUs else 0L,
-            trimEndUs = if (trimSummary.isTrimmed) trimSummary.effEndUs else 0L,
+            trimEndUs = if (trimSummary.isTrimmed) (trimSummary.effEndUs ?: 0L) else 0L,
             trimLabel = trimLabel
         )
     }

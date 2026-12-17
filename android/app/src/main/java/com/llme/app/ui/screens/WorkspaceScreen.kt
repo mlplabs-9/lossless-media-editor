@@ -47,6 +47,7 @@ import com.llme.app.ui.ExternalTrackItem
 import com.llme.app.ui.components.formatShortDurUs
 import com.llme.bridge.FfiChapterInfo
 import com.llme.app.ui.components.formatHms
+import com.llme.app.ui.components.usToRoundedSec
 import com.llme.app.ui.components.TrimPanel
 import com.llme.app.ui.TrimStartSnap
 import com.llme.app.ui.TrimEndSnap
@@ -84,6 +85,8 @@ fun WorkspaceScreen(
     onExtractTrack: (FfiTrackInfo) -> Unit,
     onTrimStartSec: (Long) -> Unit = {},
     onTrimEndSec: (Long) -> Unit = {},
+    onTrimCommitStartKf: () -> Unit = {},
+    onTrimCommitEndKf: () -> Unit = {},
     onTrimStartSnap: (TrimStartSnap) -> Unit = {},
     onTrimEndSnap: (TrimEndSnap) -> Unit = {},
     onTrimChapter: (FfiChapterInfo) -> Unit = {},
@@ -474,6 +477,8 @@ fun WorkspaceScreen(
                                 hasExternalConflict = trimSummary.isTrimmed && extCount > 0,
                                 onSetStartSec = onTrimStartSec,
                                 onSetEndSec = onTrimEndSec,
+                                onCommitStartKf = onTrimCommitStartKf,
+                                onCommitEndKf = onTrimCommitEndKf,
                                 onSetStartSnap = onTrimStartSnap,
                                 onSetEndSnap = onTrimEndSnap,
                                 onSelectChapter = onTrimChapter,
@@ -512,8 +517,8 @@ fun WorkspaceScreen(
                 needsNewContainer -> stringResource(R.string.remux_bar_pick)
                 isTrimTab || trimSummary.isTrimmed -> stringResource(
                     R.string.trim_bar_summary_fmt,
-                    formatHms(trimSummary.effStartUs / 1_000_000L),
-                    formatHms(trimSummary.displayEndUs / 1_000_000L),
+                    formatHms(usToRoundedSec(trimSummary.effStartUs, trimSummary.durationSec)),
+                    formatHms(usToRoundedSec(trimSummary.displayEndUs, trimSummary.durationSec)),
                     formatShortDurUs(trimSummary.clipUs),
                     effExt.uppercase()
                 )

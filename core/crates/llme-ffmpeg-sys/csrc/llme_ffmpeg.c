@@ -1097,7 +1097,8 @@ int32_t llme_remux_range_fd(
 
             if (!trim_started) {
                 if (primary_vid_in >= 0) {
-                    if (pkt->stream_index == primary_vid_in && (pkt->flags & AV_PKT_FLAG_KEY)) {
+                    if (pkt->stream_index == primary_vid_in && (pkt->flags & AV_PKT_FLAG_KEY) &&
+                        (pkt_us == AV_NOPTS_VALUE || pkt_us >= abs_start_us - 250000LL)) {
                         trim_started = 1;
                         if (pkt_us != AV_NOPTS_VALUE) {
                             cut_origin_us = pkt_us;

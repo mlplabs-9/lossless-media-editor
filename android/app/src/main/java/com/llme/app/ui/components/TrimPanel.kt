@@ -36,6 +36,11 @@ import com.llme.bridge.FfiChapterInfo
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
+fun usToRoundedSec(us: Long, maxSec: Long = Long.MAX_VALUE): Long {
+    val sec = (us.coerceAtLeast(0L) + 500_000L) / 1_000_000L
+    return sec.coerceIn(0L, maxSec.coerceAtLeast(0L))
+}
+
 fun formatHms(totalSeconds: Long): String {
     val s = totalSeconds.coerceAtLeast(0L)
     val h = s / 3600L
@@ -73,6 +78,8 @@ fun TrimPanel(
     hasExternalConflict: Boolean,
     onSetStartSec: (Long) -> Unit,
     onSetEndSec: (Long) -> Unit,
+    onCommitStartKf: () -> Unit = {},
+    onCommitEndKf: () -> Unit = {},
     onSetStartSnap: (TrimStartSnap) -> Unit,
     onSetEndSnap: (TrimEndSnap) -> Unit,
     onSelectChapter: (FfiChapterInfo) -> Unit,
@@ -85,9 +92,12 @@ fun TrimPanel(
     val warnFg = if (darkTheme) CategoryColors.WarnDarkFg else CategoryColors.WarnLightFg
 
     val durSec = summary.durationSec.coerceAtLeast(1L)
-    val leftFrac = (summary.effStartUs.toFloat() / summary.durationUs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-    val rightFrac = (summary.displayEndUs.toFloat() / summary.durationUs.coerceAtLeast(1L).toFloat()).coerceIn(leftFrac, 1f)
+    val safeDurUs = summary.durationUs.coerceAtLeast(1L).toFloat()
+    val leftFrac = (summary.effStartUs.toFloat() / safeDurUs).coerceIn(0f, 1f)
+    val rightFrac = (summary.displayEndUs.toFloat() / safeDurUs).coerceIn(0f, 1f)
     val clipPct = ((summary.clipUs * 100L) / summary.durationUs.coerceAtLeast(1L)).coerceIn(1L, 100L)
+    val effStartSec = usToRoundedSec(summary.effStartUs, durSec)
+    val effEndSec = usToRoundedSec(summary.displayEndUs, durSec)
 
     Column(
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -150,19 +160,25 @@ fun TrimPanel(
                             .fillMaxWidth()
                             .height(10.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .background(
+                                if (summary.isValid) MaterialTheme.colorScheme.surfaceVariant
+                                else MaterialTheme.colorScheme.errorContainer
+                            )
                     ) {
-                        val barW = maxWidth
-                        val startOff = barW * leftFrac
-                        val fillW = (barW * (rightFrac - leftFrac)).coerceAtLeast(6.dp)
-                        Box(
-                            modifier = Modifier
-                                .offset(x = startOff)
-                                .width(fillW)
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
+                        if (summary.isValid && rightFrac > leftFrac) {
+                            val barW = maxWidth
+                            val fillW = (barW * (rightFrac - leftFrac)).coerceIn(6.dp, barW)
+                            val maxOffset = (barW - fillW).coerceAtLeast(0.dp)
+                            val startOff = (barW * leftFrac).coerceIn(0.dp, maxOffset)
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = startOff)
+                                    .width(fillW)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -187,7 +203,7 @@ fun TrimPanel(
 
                 val statsItems = listOf(
                     stringResource(R.string.trim_eff_cut) to if (summary.isValid) {
-                        "${formatHms(summary.effStartUs / 1_000_000L)} → ${formatHms(summary.displayEndUs / 1_000_000L)}"
+                        "${formatHms(effStartSec)} → ${formatHms(effEndSec)}"
                     } else "—",
                     stringResource(R.string.trim_clip_dur) to if (summary.isValid) {
                         "${formatShortDurUs(summary.clipUs)} ($clipPct%)"
@@ -289,6 +305,7 @@ fun TrimPanel(
                 seconds = trimState.startSec,
                 maxSeconds = durSec,
                 onSecondsChange = onSetStartSec,
+                onSliderFinished = onCommitStartKf,
                 kfSectionLabel = stringResource(R.string.trim_kf_start_label),
                 isLoadingKf = trimState.isLoadingStartKf,
                 kfContent = {
@@ -304,44 +321,52 @@ fun TrimPanel(
                             bg = okBg,
                             fg = okFg
                         )
-                        kf != null && kf.isExact -> ExactStatusPill(
-                            text = stringResource(R.string.trim_on_kf_fmt, formatHms(summary.effStartUs / 1_000_000L)),
-                            bg = okBg,
-                            fg = okFg
+                        trimState.startSec >= durSec -> Text(
+                            text = stringResource(R.string.trim_invalid_range),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.error
                         )
                         kf != null -> {
-                            val prevSec = (kf.prevKeyframeUs / 1_000_000L).coerceAtLeast(0L)
-                            val nextSec = (kf.nextKeyframeUs / 1_000_000L).coerceAtLeast(prevSec)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                verticalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                KfChoicePill(
-                                    label = stringResource(R.string.trim_prev_kf_fmt, formatHms(prevSec)),
-                                    selected = trimState.startSnap == TrimStartSnap.PREV,
-                                    onClick = { onSetStartSnap(TrimStartSnap.PREV) }
+                            val prevSec = usToRoundedSec(kf.prevKeyframeUs, durSec)
+                            val nextSec = usToRoundedSec(kf.nextKeyframeUs, durSec).coerceAtLeast(prevSec)
+                            if (kf.isExact || prevSec == nextSec) {
+                                ExactStatusPill(
+                                    text = stringResource(R.string.trim_on_kf_fmt, formatHms(effStartSec)),
+                                    bg = okBg,
+                                    fg = okFg
                                 )
-                                KfChoicePill(
-                                    label = stringResource(R.string.trim_next_kf_fmt, formatHms(nextSec)),
-                                    selected = trimState.startSnap == TrimStartSnap.NEXT,
-                                    onClick = { onSetStartSnap(TrimStartSnap.NEXT) }
-                                )
-                            }
-                            val deltaSec = if (trimState.startSnap == TrimStartSnap.NEXT) {
-                                abs(nextSec - trimState.startSec)
                             } else {
-                                abs(trimState.startSec - prevSec)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    KfChoicePill(
+                                        label = stringResource(R.string.trim_prev_kf_fmt, formatHms(prevSec)),
+                                        selected = trimState.startSnap == TrimStartSnap.PREV,
+                                        onClick = { onSetStartSnap(TrimStartSnap.PREV) }
+                                    )
+                                    KfChoicePill(
+                                        label = stringResource(R.string.trim_next_kf_fmt, formatHms(nextSec)),
+                                        selected = trimState.startSnap == TrimStartSnap.NEXT,
+                                        onClick = { onSetStartSnap(TrimStartSnap.NEXT) }
+                                    )
+                                }
+                                val deltaSec = if (trimState.startSnap == TrimStartSnap.NEXT) {
+                                    abs(nextSec - trimState.startSec).coerceAtLeast(1L)
+                                } else {
+                                    abs(trimState.startSec - prevSec).coerceAtLeast(1L)
+                                }
+                                Text(
+                                    text = stringResource(
+                                        if (trimState.startSnap == TrimStartSnap.NEXT) R.string.trim_start_help_next_fmt
+                                        else R.string.trim_start_help_prev_fmt,
+                                        deltaSec
+                                    ),
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                            Text(
-                                text = stringResource(
-                                    if (trimState.startSnap == TrimStartSnap.NEXT) R.string.trim_start_help_next_fmt
-                                    else R.string.trim_start_help_prev_fmt,
-                                    deltaSec
-                                ),
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                         else -> Text(
                             text = stringResource(R.string.trim_kf_scanning),
@@ -361,6 +386,7 @@ fun TrimPanel(
                 seconds = trimState.endSec,
                 maxSeconds = durSec,
                 onSecondsChange = onSetEndSec,
+                onSliderFinished = onCommitEndKf,
                 kfSectionLabel = stringResource(R.string.trim_kf_end_label),
                 isLoadingKf = trimState.isLoadingEndKf,
                 kfContent = {
@@ -371,50 +397,64 @@ fun TrimPanel(
                             bg = okBg,
                             fg = okFg
                         )
+                        trimState.endSec <= 0L -> Text(
+                            text = stringResource(R.string.trim_invalid_range),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.error
+                        )
                         trimState.endSec >= durSec -> ExactStatusPill(
                             text = stringResource(R.string.trim_end_at_eof),
                             bg = okBg,
                             fg = okFg
                         )
-                        kf != null && kf.isExact -> ExactStatusPill(
-                            text = stringResource(R.string.trim_on_kf_fmt, formatHms(trimState.endSec)),
-                            bg = okBg,
-                            fg = okFg
-                        )
                         kf != null -> {
-                            val prevSec = (kf.prevKeyframeUs / 1_000_000L).coerceAtLeast(0L)
-                            val nextSec = (kf.nextKeyframeUs / 1_000_000L).coerceAtLeast(prevSec)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                verticalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                KfChoicePill(
-                                    label = stringResource(R.string.trim_exact_opt_fmt, formatHms(trimState.endSec)),
-                                    selected = trimState.endSnap == TrimEndSnap.EXACT,
-                                    onClick = { onSetEndSnap(TrimEndSnap.EXACT) }
+                            val prevSec = usToRoundedSec(kf.prevKeyframeUs, durSec)
+                            val nextSec = usToRoundedSec(kf.nextKeyframeUs, durSec).coerceAtLeast(prevSec)
+                            if (kf.isExact || prevSec == nextSec) {
+                                ExactStatusPill(
+                                    text = stringResource(R.string.trim_on_kf_fmt, formatHms(trimState.endSec)),
+                                    bg = okBg,
+                                    fg = okFg
                                 )
-                                KfChoicePill(
-                                    label = stringResource(R.string.trim_prev_kf_fmt, formatHms(prevSec)),
-                                    selected = trimState.endSnap == TrimEndSnap.PREV,
-                                    onClick = { onSetEndSnap(TrimEndSnap.PREV) }
-                                )
-                                KfChoicePill(
-                                    label = stringResource(R.string.trim_next_kf_fmt, formatHms(nextSec)),
-                                    selected = trimState.endSnap == TrimEndSnap.NEXT,
-                                    onClick = { onSetEndSnap(TrimEndSnap.NEXT) }
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    KfChoicePill(
+                                        label = stringResource(R.string.trim_exact_opt_fmt, formatHms(trimState.endSec)),
+                                        selected = trimState.endSnap == TrimEndSnap.EXACT,
+                                        onClick = { onSetEndSnap(TrimEndSnap.EXACT) }
+                                    )
+                                    KfChoicePill(
+                                        label = stringResource(R.string.trim_prev_kf_fmt, formatHms(prevSec)),
+                                        selected = trimState.endSnap == TrimEndSnap.PREV,
+                                        onClick = { onSetEndSnap(TrimEndSnap.PREV) }
+                                    )
+                                    KfChoicePill(
+                                        label = stringResource(R.string.trim_next_kf_fmt, formatHms(nextSec)),
+                                        selected = trimState.endSnap == TrimEndSnap.NEXT,
+                                        onClick = { onSetEndSnap(TrimEndSnap.NEXT) }
+                                    )
+                                }
+                                val helpText = when (trimState.endSnap) {
+                                    TrimEndSnap.EXACT -> stringResource(R.string.trim_end_help_exact)
+                                    TrimEndSnap.PREV -> stringResource(
+                                        R.string.trim_end_help_prev_fmt,
+                                        abs(trimState.endSec - prevSec).coerceAtLeast(1L)
+                                    )
+                                    TrimEndSnap.NEXT -> stringResource(
+                                        R.string.trim_end_help_next_fmt,
+                                        abs(nextSec - trimState.endSec).coerceAtLeast(1L)
+                                    )
+                                }
+                                Text(
+                                    text = helpText,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            val helpText = when (trimState.endSnap) {
-                                TrimEndSnap.EXACT -> stringResource(R.string.trim_end_help_exact)
-                                TrimEndSnap.PREV -> stringResource(R.string.trim_end_help_prev_fmt, abs(trimState.endSec - prevSec))
-                                TrimEndSnap.NEXT -> stringResource(R.string.trim_end_help_next_fmt, abs(nextSec - trimState.endSec))
-                            }
-                            Text(
-                                text = helpText,
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                         else -> ExactStatusPill(
                             text = stringResource(R.string.trim_exact_opt_fmt, formatHms(trimState.endSec)),
@@ -470,8 +510,8 @@ fun TrimPanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         chapters.forEach { ch ->
-                            val chStartSec = (ch.startUs / 1_000_000L).coerceIn(0L, durSec)
-                            val chEndSec = (ch.endUs / 1_000_000L).coerceIn(chStartSec, durSec)
+                            val chStartSec = usToRoundedSec(ch.startUs, durSec)
+                            val chEndSec = usToRoundedSec(ch.endUs, durSec).coerceIn(chStartSec, durSec)
                             val isActive = trimState.startSec == chStartSec && trimState.endSec == chEndSec
                             Surface(
                                 onClick = { onSelectChapter(ch) },
@@ -519,12 +559,13 @@ private fun TrimPointCard(
     seconds: Long,
     maxSeconds: Long,
     onSecondsChange: (Long) -> Unit,
+    onSliderFinished: () -> Unit,
     kfSectionLabel: String,
     isLoadingKf: Boolean,
     kfContent: @Composable ColumnScope.() -> Unit
 ) {
     val focusManager = LocalFocusManager.current
-    var textValue by remember(seconds) { mutableStateOf(formatHms(seconds)) }
+    var textValue by remember { mutableStateOf(formatHms(seconds)) }
     var isFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(seconds, isFocused) {
@@ -563,7 +604,7 @@ private fun TrimPointCard(
                 onValueChange = { raw ->
                     val filtered = raw.filter { it.isDigit() || it == ':' }.take(8)
                     textValue = filtered
-                    if (Regex("^\\d{1,2}:\\d{2}:\\d{2}$").matches(filtered)) {
+                    if (Regex("^\\d{2}:\\d{2}:\\d{2}$").matches(filtered)) {
                         parseHmsSeconds(filtered, maxSeconds)?.let { parsed ->
                             if (parsed != seconds) onSecondsChange(parsed)
                         }
@@ -619,10 +660,14 @@ private fun TrimPointCard(
             Slider(
                 value = seconds.toFloat().coerceIn(0f, maxSeconds.coerceAtLeast(1L).toFloat()),
                 onValueChange = { v ->
+                    if (isFocused) focusManager.clearFocus()
                     val sec = v.roundToLong().coerceIn(0L, maxSeconds)
-                    textValue = formatHms(sec)
-                    onSecondsChange(sec)
+                    if (sec != seconds) {
+                        textValue = formatHms(sec)
+                        onSecondsChange(sec)
+                    }
                 },
+                onValueChangeFinished = onSliderFinished,
                 valueRange = 0f..maxSeconds.coerceAtLeast(1L).toFloat(),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -635,6 +680,7 @@ private fun TrimPointCard(
                     val label = if (delta > 0) "+${delta}s" else "${delta}s"
                     Surface(
                         onClick = {
+                            if (isFocused) focusManager.clearFocus()
                             val next = (seconds + delta).coerceIn(0L, maxSeconds)
                             textValue = formatHms(next)
                             onSecondsChange(next)

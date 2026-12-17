@@ -720,6 +720,29 @@ fn lossless_trim_keyframes_chapters_and_audio_exact() {
         trimmed_info.duration_us
     );
 
+    // 3b. Verify Next KF trim (starting at 4s on 6s clip -> ~2s output, never earlier 2s KF)
+    let trimmed_next = dir.join("trimmed_next_kf.mkv");
+    {
+        let in_f = fs::File::open(&src_mkv).unwrap();
+        let out_f = fs::File::create(&trimmed_next).unwrap();
+        let req = RemuxRequest {
+            input_fd: in_f.as_raw_fd(),
+            input_hint: "trim_src.mkv",
+            output_fd: out_f.as_raw_fd(),
+            output_format: Some("matroska"),
+            output_hint: "trimmed_next_kf.mkv",
+            keep_indices: &[0, 1],
+        };
+        remux_range_fd(&req, 4_000_000, 0, None, |_| {})
+            .expect("Next KF trim succeeds");
+    }
+    let next_info = inspect_path(&trimmed_next).expect("probe trimmed_next_kf.mkv");
+    assert!(
+        next_info.duration_us >= 1_500_000 && next_info.duration_us <= 2_600_000,
+        "expected ~2s Next-KF trimmed clip, got {} us",
+        next_info.duration_us
+    );
+
     // 4. Audio-only exact 1s trim (1s -> 4s on 6s M4A)
     let src_m4a = dir.join("audio_only.m4a");
     let st_a = Command::new("ffmpeg")

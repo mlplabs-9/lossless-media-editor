@@ -941,6 +941,8 @@ private fun ScreenHost(
             onExtractTrack = viewModel::openExtractSaveDialog,
             onTrimStartSec = viewModel::updateTrimStartSec,
             onTrimEndSec = viewModel::updateTrimEndSec,
+            onTrimCommitStartKf = viewModel::commitTrimStartKfNow,
+            onTrimCommitEndKf = viewModel::commitTrimEndKfNow,
             onTrimStartSnap = viewModel::setTrimStartSnap,
             onTrimEndSnap = viewModel::setTrimEndSnap,
             onTrimChapter = viewModel::applyTrimChapter,

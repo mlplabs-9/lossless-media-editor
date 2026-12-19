@@ -3,6 +3,7 @@ use llme_core::{
     ExternalSourceMuxInput, ExternalTrackMuxSpec, KeyframePair, LlmeError, MediaInfo,
     MergeClipCheck, MergeClipInput, MergeCompatibility, MergeRequest, MuxRequest, OutputFolder,
     OutputPlan, ProgressUpdate, RemuxCompatibility, RemuxRequest, RemuxStats, TrackInfo, TrackKind,
+    TrackMetaOverride,
 };
 use std::sync::Arc;
 
@@ -310,6 +311,27 @@ impl From<DuplicatePlan> for FfiDuplicatePlan {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiTrackMetaOverride {
+    pub stream_index: i32,
+    pub title: Option<String>,
+    pub language: Option<String>,
+    pub set_default: Option<bool>,
+    pub set_forced: Option<bool>,
+}
+
+impl From<FfiTrackMetaOverride> for TrackMetaOverride {
+    fn from(o: FfiTrackMetaOverride) -> Self {
+        Self {
+            stream_index: o.stream_index,
+            title: o.title,
+            language: o.language,
+            set_default: o.set_default,
+            set_forced: o.set_forced,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiRemuxRequest {
     pub input_fd: i32,
     pub input_hint: String,
@@ -317,6 +339,7 @@ pub struct FfiRemuxRequest {
     pub output_format: Option<String>,
     pub output_hint: String,
     pub keep_indices: Vec<i32>,
+    pub track_overrides: Vec<FfiTrackMetaOverride>,
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Record)]
@@ -401,6 +424,8 @@ pub fn llme_remux_fd(
     cancel: Option<Arc<LlmeCancelHandle>>,
     callback: Option<Box<dyn LlmeProgressCallback>>,
 ) -> Result<FfiRemuxStats, FfiLlmeError> {
+    let core_overrides: Vec<TrackMetaOverride> =
+        req.track_overrides.into_iter().map(Into::into).collect();
     let core_req = RemuxRequest {
         input_fd: req.input_fd,
         input_hint: &req.input_hint,
@@ -408,6 +433,7 @@ pub fn llme_remux_fd(
         output_format: req.output_format.as_deref(),
         output_hint: &req.output_hint,
         keep_indices: &req.keep_indices,
+        track_overrides: &core_overrides,
     };
     let token_ref = cancel.as_deref().map(|c| &c.inner);
 
@@ -572,6 +598,7 @@ pub struct FfiMuxRequest {
     pub primary_fd: i32,
     pub primary_hint: String,
     pub keep_indices: Vec<i32>,
+    pub primary_overrides: Vec<FfiTrackMetaOverride>,
     pub external_inputs: Vec<FfiExternalInput>,
     pub output_fd: i32,
     pub output_format: Option<String>,
@@ -607,10 +634,13 @@ pub fn llme_mux_fds(
         })
         .collect();
 
+    let prim_overrides: Vec<TrackMetaOverride> =
+        req.primary_overrides.into_iter().map(Into::into).collect();
     let core_req = MuxRequest {
         primary_fd: req.primary_fd,
         primary_hint: &req.primary_hint,
         keep_indices: &req.keep_indices,
+        primary_overrides: &prim_overrides,
         external_inputs: &ext_inputs,
         output_fd: req.output_fd,
         output_format: req.output_format.as_deref(),
@@ -689,11 +719,14 @@ pub fn llme_remux_range_fd(
     output_format: Option<String>,
     output_hint: String,
     keep_indices: Vec<i32>,
+    track_overrides: Vec<FfiTrackMetaOverride>,
     trim_start_us: i64,
     trim_end_us: i64,
     cancel: Option<Arc<LlmeCancelHandle>>,
     callback: Option<Box<dyn LlmeProgressCallback>>,
 ) -> Result<FfiRemuxStats, FfiLlmeError> {
+    let core_overrides: Vec<TrackMetaOverride> =
+        track_overrides.into_iter().map(Into::into).collect();
     let req = RemuxRequest {
         input_fd,
         input_hint: &input_hint,
@@ -701,6 +734,7 @@ pub fn llme_remux_range_fd(
         output_format: output_format.as_deref(),
         output_hint: &output_hint,
         keep_indices: &keep_indices,
+        track_overrides: &core_overrides,
     };
     let token_ref = cancel.as_deref().map(|c| &c.inner);
 
@@ -820,6 +854,14 @@ pub fn llme_merge_fds(
     })
     .map(Into::into)
     .map_err(Into::into)
+}
+
+#[uniffi::export]
+pub fn llme_normalize_language_for_container(
+    lang: String,
+    container_hint: Option<String>,
+) -> String {
+    llme_core::normalize_language_for_container(&lang, container_hint.as_deref())
 }
 
 #[uniffi::export]

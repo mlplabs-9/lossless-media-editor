@@ -123,6 +123,14 @@ int32_t llme_remux_fd(
 
 typedef struct {
     int32_t stream_index;
+    const char *title;
+    const char *language;
+    int32_t set_default;
+    int32_t set_forced;
+} LlmeTrackMetaOverride;
+
+typedef struct {
+    int32_t stream_index;
     int64_t delay_ms;
     double ts_scale;
     int64_t clamp_duration_us;
@@ -144,6 +152,8 @@ int32_t llme_mux_fds(
     const char *primary_hint,
     const int32_t *keep_indices,
     int32_t keep_count,
+    const LlmeTrackMetaOverride *primary_overrides,
+    int32_t primary_override_count,
     const LlmeExternalInputSpec *ext_inputs,
     int32_t ext_input_count,
     int32_t output_fd,
@@ -177,6 +187,8 @@ int32_t llme_remux_range_fd(
     int32_t keep_count,
     int64_t trim_start_us,
     int64_t trim_end_us,
+    const LlmeTrackMetaOverride *meta_overrides,
+    int32_t meta_override_count,
     const volatile int32_t *cancel_flag,
     LlmeProgressFn progress_cb,
     void *user_data,

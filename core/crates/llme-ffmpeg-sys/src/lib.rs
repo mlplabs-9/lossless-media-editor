@@ -129,6 +129,16 @@ pub struct LlmeMergeInputSpec {
     pub chapter_title: *const c_char,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct LlmeTrackMetaOverride {
+    pub stream_index: i32,
+    pub title: *const c_char,
+    pub language: *const c_char,
+    pub set_default: i32,
+    pub set_forced: i32,
+}
+
 extern "C" {
     pub fn llme_probe_fd(
         input_fd: i32,
@@ -161,6 +171,8 @@ extern "C" {
         primary_hint: *const c_char,
         keep_indices: *const i32,
         keep_count: i32,
+        primary_overrides: *const LlmeTrackMetaOverride,
+        primary_override_count: i32,
         ext_inputs: *const LlmeExternalInputSpec,
         ext_input_count: i32,
         output_fd: i32,
@@ -194,6 +206,8 @@ extern "C" {
         keep_count: i32,
         trim_start_us: i64,
         trim_end_us: i64,
+        meta_overrides: *const LlmeTrackMetaOverride,
+        meta_override_count: i32,
         cancel_flag: *const i32,
         progress_cb: LlmeProgressFn,
         user_data: *mut c_void,

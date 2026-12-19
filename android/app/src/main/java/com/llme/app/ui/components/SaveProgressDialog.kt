@@ -216,6 +216,25 @@ private fun SaveOverlayContent(
                     }
                 }
 
+                if (sheetState.primaryMetaEditedCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = okBg,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.meta_save_badge_fmt,
+                                sheetState.primaryMetaEditedCount
+                            ),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = okFg,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+
                 if (sheetState.isMergeJob && sheetState.mergeClipCount >= 2) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),

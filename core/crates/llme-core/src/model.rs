@@ -227,3 +227,12 @@ pub struct MergeCompatibility {
     pub incompatible_count: i32,
     pub clip_checks: Vec<MergeClipCheck>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackMetaOverride {
+    pub stream_index: i32,
+    pub title: Option<String>,
+    pub language: Option<String>,
+    pub set_default: Option<bool>,
+    pub set_forced: Option<bool>,
+}

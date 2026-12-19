@@ -120,7 +120,7 @@ fun ExternalTrackImportDialog(
                         } else {
                             listOfNotNull(
                                 tr.codecName.uppercase(),
-                                tr.language.takeIf { it.isNotBlank() && !it.equals("und", true) }?.uppercase(),
+                                tr.language.takeIf { it.isNotBlank() && !it.equals("und", true) }?.lowercase(),
                                 if (tr.kind == FfiTrackKind.AUDIO && tr.channels > 0) "${tr.channels} ch" else null
                             ).joinToString(" · ")
                         }
@@ -370,7 +370,7 @@ fun ExternalTrackSyncDialog(
                     ) {
                         listOf("hin", "eng", "tam", "tel", "mal", "ben", "jpn", "und").forEach { code ->
                             SelectableMiniPill(
-                                label = code.uppercase(),
+                                label = code.lowercase(),
                                 selected = language.equals(code, ignoreCase = true),
                                 onClick = { language = code }
                             )

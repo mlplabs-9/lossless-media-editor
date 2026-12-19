@@ -28,6 +28,7 @@ import com.llme.bridge.FfiExternalInput
 import com.llme.bridge.FfiExternalTrackSpec
 import com.llme.bridge.FfiMuxRequest
 import com.llme.bridge.FfiRemuxRequest
+import com.llme.bridge.FfiTrackMetaOverride
 import com.llme.bridge.FfiMergeRequest
 import com.llme.bridge.FfiMergeClipInput
 import com.llme.bridge.LlmeCancelHandle
@@ -64,6 +65,14 @@ data class MergeClipJobInput(
     val chapterTitle: String? = null
 )
 
+data class PrimaryTrackMetaJobOverride(
+    val streamIndex: Int,
+    val title: String? = null,
+    val language: String? = null,
+    val setDefault: Boolean? = null,
+    val setForced: Boolean? = null
+)
+
 data class ProcessingJobConfig(
     val inputUri: Uri,
     val inputFileName: String,
@@ -75,6 +84,7 @@ data class ProcessingJobConfig(
     val trimEndUs: Long = 0L,
     val mergeInputs: List<MergeClipJobInput> = emptyList(),
     val mergeCreateChapters: Boolean = false,
+    val primaryMetaOverrides: List<PrimaryTrackMetaJobOverride> = emptyList(),
     val muxerFormat: String,
     val extension: String,
     val baseName: String,
@@ -353,6 +363,15 @@ class LlmeProcessingService : Service() {
                     openedMerge.forEach { (_, pfd) -> runCatching { pfd.close() } }
                 }
             } else inPfd!!.use { srcFd ->
+                val ffiPrimaryOverrides = config.primaryMetaOverrides.map { ov ->
+                    FfiTrackMetaOverride(
+                        streamIndex = ov.streamIndex,
+                        title = ov.title,
+                        language = ov.language,
+                        setDefault = ov.setDefault,
+                        setForced = ov.setForced
+                    )
+                }
                 if (config.externalInputs.isEmpty() && (config.trimStartUs > 0L || config.trimEndUs > 0L)) {
                     LlmeNative.remuxRangeFd(
                         inputFd = srcFd.fd,
@@ -361,6 +380,7 @@ class LlmeProcessingService : Service() {
                         outputFormat = config.muxerFormat,
                         outputHint = outObj.displayName,
                         keepIndices = config.keepIndices,
+                        trackOverrides = ffiPrimaryOverrides,
                         trimStartUs = config.trimStartUs,
                         trimEndUs = config.trimEndUs,
                         cancel = cancelHandle,
@@ -373,7 +393,8 @@ class LlmeProcessingService : Service() {
                         outputFd = outObj.pfd.fd,
                         outputFormat = config.muxerFormat,
                         outputHint = outObj.displayName,
-                        keepIndices = config.keepIndices
+                        keepIndices = config.keepIndices,
+                        trackOverrides = ffiPrimaryOverrides
                     )
                     LlmeNative.remuxFd(
                         request = req,
@@ -410,6 +431,7 @@ class LlmeProcessingService : Service() {
                             primaryFd = srcFd.fd,
                             primaryHint = config.inputFileName,
                             keepIndices = config.keepIndices,
+                            primaryOverrides = ffiPrimaryOverrides,
                             externalInputs = ffiExtInputs,
                             outputFd = outObj.pfd.fd,
                             outputFormat = config.muxerFormat,

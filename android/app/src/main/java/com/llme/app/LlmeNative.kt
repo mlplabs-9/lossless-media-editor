@@ -22,6 +22,8 @@ import com.llme.bridge.llmePlanMuxOutputWithTarget
 import com.llme.bridge.llmePlanRemuxOutput
 import com.llme.bridge.llmePlanRemuxOutputWithTarget
 import com.llme.bridge.llmeRemuxFd
+import com.llme.bridge.llmeNormalizeLanguageForContainer
+import com.llme.bridge.FfiTrackMetaOverride
 import com.llme.bridge.llmePlanMergeOutput
 import com.llme.bridge.llmeMergeFds
 import com.llme.bridge.llmeEvaluateMergeCompatibility
@@ -85,6 +87,7 @@ object LlmeNative {
         outputFormat: String?,
         outputHint: String,
         keepIndices: List<Int>,
+        trackOverrides: List<FfiTrackMetaOverride> = emptyList(),
         trimStartUs: Long,
         trimEndUs: Long,
         cancel: LlmeCancelHandle?,
@@ -98,11 +101,17 @@ object LlmeNative {
             outputFormat,
             outputHint,
             keepIndices,
+            trackOverrides,
             trimStartUs,
             trimEndUs,
             cancel,
             callback
         )
+    }
+
+    fun normalizeLanguageForContainer(lang: String, containerHint: String?): String {
+        ensureLoaded()
+        return llmeNormalizeLanguageForContainer(lang, containerHint)
     }
 
     fun muxFds(

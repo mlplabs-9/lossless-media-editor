@@ -776,6 +776,57 @@ int32_t llme_find_keyframes_fd(
     return LLME_OK;
 }
 
+static void apply_primary_meta_overrides(
+    AVStream *out_st,
+    int32_t orig_stream_index,
+    const LlmeTrackMetaOverride *overrides,
+    int32_t override_count
+) {
+    if (!out_st || !overrides || override_count <= 0) return;
+    for (int32_t i = 0; i < override_count; i++) {
+        if (overrides[i].stream_index != orig_stream_index) continue;
+        const LlmeTrackMetaOverride *ov = &overrides[i];
+        if (ov->title != NULL) {
+            if (ov->title[0] == '\0') {
+                av_dict_set(&out_st->metadata, "title", NULL, 0);
+            } else {
+                av_dict_set(&out_st->metadata, "title", ov->title, 0);
+            }
+        }
+        if (ov->language != NULL) {
+            if (ov->language[0] == '\0') {
+                av_dict_set(&out_st->metadata, "language", NULL, 0);
+            } else {
+                av_dict_set(&out_st->metadata, "language", ov->language, 0);
+            }
+        }
+        if (ov->set_default == 1) {
+            out_st->disposition |= AV_DISPOSITION_DEFAULT;
+        } else if (ov->set_default == 0) {
+            out_st->disposition &= ~AV_DISPOSITION_DEFAULT;
+        }
+        if (ov->set_forced == 1) {
+            out_st->disposition |= AV_DISPOSITION_FORCED;
+        } else if (ov->set_forced == 0) {
+            out_st->disposition &= ~AV_DISPOSITION_FORCED;
+        }
+        break;
+    }
+}
+
+static int write_header_with_meta_opts(AVFormatContext *out_ctx, int preserve_explicit_default) {
+    AVDictionary *opts = NULL;
+    if (preserve_explicit_default && out_ctx && out_ctx->oformat && out_ctx->oformat->name) {
+        if (strstr(out_ctx->oformat->name, "matroska") != NULL ||
+            strstr(out_ctx->oformat->name, "webm") != NULL) {
+            av_dict_set(&opts, "default_mode", "passthrough", 0);
+        }
+    }
+    int ret = avformat_write_header(out_ctx, &opts);
+    av_dict_free(&opts);
+    return ret;
+}
+
 int32_t llme_remux_range_fd(
     int32_t input_fd,
     const char *input_hint,
@@ -786,6 +837,8 @@ int32_t llme_remux_range_fd(
     int32_t keep_count,
     int64_t trim_start_us,
     int64_t trim_end_us,
+    const LlmeTrackMetaOverride *meta_overrides,
+    int32_t meta_override_count,
     const volatile int32_t *cancel_flag,
     LlmeProgressFn progress_cb,
     void *user_data,
@@ -883,6 +936,7 @@ int32_t llme_remux_range_fd(
         out_st->sample_aspect_ratio = in_st->sample_aspect_ratio;
         out_st->disposition = in_st->disposition;
         av_dict_copy(&out_st->metadata, in_st->metadata, 0);
+        apply_primary_meta_overrides(out_st, idx, meta_overrides, meta_override_count);
         stream_map[idx] = out_idx++;
     }
 
@@ -960,7 +1014,7 @@ int32_t llme_remux_range_fd(
     out_ctx->interrupt_callback.opaque = &out_io;
 
     g_last_av_err[0] = '\0';
-    ret = avformat_write_header(out_ctx, NULL);
+    ret = write_header_with_meta_opts(out_ctx, meta_override_count > 0);
     if (ret < 0) {
         set_av_err(err_buf, err_buf_len, "Container does not accept selected track(s)", ret);
         rc = (out_io.last_errno == ENOSPC) ? LLME_ERR_NO_SPACE : LLME_ERR_UNSUPPORTED;
@@ -1467,6 +1521,8 @@ int32_t llme_mux_fds(
     const char *primary_hint,
     const int32_t *keep_indices,
     int32_t keep_count,
+    const LlmeTrackMetaOverride *primary_overrides,
+    int32_t primary_override_count,
     const LlmeExternalInputSpec *ext_inputs,
     int32_t ext_input_count,
     int32_t output_fd,
@@ -1609,6 +1665,7 @@ int32_t llme_mux_fds(
         out_st->sample_aspect_ratio = in_st->sample_aspect_ratio;
         out_st->disposition = in_st->disposition;
         av_dict_copy(&out_st->metadata, in_st->metadata, 0);
+        apply_primary_meta_overrides(out_st, idx, primary_overrides, primary_override_count);
         stream_cfgs[out_idx].ts_scale = 1.0;
         sources[0].stream_map[idx] = out_idx++;
     }
@@ -1729,7 +1786,7 @@ int32_t llme_mux_fds(
     out_ctx->interrupt_callback.opaque = &out_io;
 
     g_last_av_err[0] = '\0';
-    ret = avformat_write_header(out_ctx, NULL);
+    ret = write_header_with_meta_opts(out_ctx, primary_override_count > 0 || ext_input_count > 0);
     if (ret < 0) {
         set_av_err(err_buf, err_buf_len, "Container does not accept selected track(s)", ret);
         rc = (out_io.last_errno == ENOSPC) ? LLME_ERR_NO_SPACE : LLME_ERR_UNSUPPORTED;
@@ -1948,7 +2005,7 @@ int32_t llme_remux_fd(
 ) {
     return llme_remux_range_fd(
         input_fd, input_hint, output_fd, output_format, output_hint,
-        keep_indices, keep_count, 0, 0,
+        keep_indices, keep_count, 0, 0, NULL, 0,
         cancel_flag, progress_cb, user_data, out_stats, err_buf, err_buf_len
     );
 }

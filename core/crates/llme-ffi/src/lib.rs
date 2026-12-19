@@ -1,8 +1,8 @@
 use llme_core::{
     CancelToken, ChapterInfo, ContainerCompatStatus, ContainerOption, DuplicatePlan,
-    ExternalSourceMuxInput, ExternalTrackMuxSpec, KeyframePair, LlmeError, MediaInfo, MuxRequest,
-    OutputFolder, OutputPlan, ProgressUpdate, RemuxCompatibility, RemuxRequest, RemuxStats,
-    TrackInfo, TrackKind,
+    ExternalSourceMuxInput, ExternalTrackMuxSpec, KeyframePair, LlmeError, MediaInfo,
+    MergeClipCheck, MergeClipInput, MergeCompatibility, MergeRequest, MuxRequest, OutputFolder,
+    OutputPlan, ProgressUpdate, RemuxCompatibility, RemuxRequest, RemuxStats, TrackInfo, TrackKind,
 };
 use std::sync::Arc;
 
@@ -705,6 +705,115 @@ pub fn llme_remux_range_fd(
     let token_ref = cancel.as_deref().map(|c| &c.inner);
 
     llme_core::remux_range_fd(&req, trim_start_us, trim_end_us, token_ref, |upd| {
+        if let Some(ref cb) = callback {
+            cb.on_progress(upd.into());
+        }
+    })
+    .map(Into::into)
+    .map_err(Into::into)
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiMergeClipInput {
+    pub input_fd: i32,
+    pub input_hint: String,
+    pub chapter_title: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiMergeRequest {
+    pub inputs: Vec<FfiMergeClipInput>,
+    pub output_fd: i32,
+    pub output_format: Option<String>,
+    pub output_hint: String,
+    pub create_chapters: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiMergeClipCheck {
+    pub clip_index: i32,
+    pub is_compatible: bool,
+    pub reasons: Vec<String>,
+}
+
+impl From<MergeClipCheck> for FfiMergeClipCheck {
+    fn from(c: MergeClipCheck) -> Self {
+        Self {
+            clip_index: c.clip_index,
+            is_compatible: c.is_compatible,
+            reasons: c.reasons,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiMergeCompatibility {
+    pub is_ready: bool,
+    pub effective_container: String,
+    pub has_video: bool,
+    pub total_duration_us: i64,
+    pub total_size_bytes: i64,
+    pub incompatible_count: i32,
+    pub clip_checks: Vec<FfiMergeClipCheck>,
+}
+
+impl From<MergeCompatibility> for FfiMergeCompatibility {
+    fn from(c: MergeCompatibility) -> Self {
+        Self {
+            is_ready: c.is_ready,
+            effective_container: c.effective_container,
+            has_video: c.has_video,
+            total_duration_us: c.total_duration_us,
+            total_size_bytes: c.total_size_bytes,
+            incompatible_count: c.incompatible_count,
+            clip_checks: c.clip_checks.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn llme_evaluate_merge_compatibility(
+    clips: Vec<FfiMediaInfo>,
+    target_container: Option<String>,
+) -> FfiMergeCompatibility {
+    let core_clips: Vec<MediaInfo> = clips.into_iter().map(Into::into).collect();
+    llme_core::evaluate_merge_compatibility(&core_clips, target_container.as_deref()).into()
+}
+
+#[uniffi::export]
+pub fn llme_plan_merge_output(
+    base: FfiMediaInfo,
+    target_container: Option<String>,
+) -> FfiOutputPlan {
+    let core_base: MediaInfo = base.into();
+    llme_core::plan_merge_output(&core_base, target_container.as_deref()).into()
+}
+
+#[uniffi::export]
+pub fn llme_merge_fds(
+    req: FfiMergeRequest,
+    cancel: Option<Arc<LlmeCancelHandle>>,
+    callback: Option<Box<dyn LlmeProgressCallback>>,
+) -> Result<FfiRemuxStats, FfiLlmeError> {
+    let core_inputs: Vec<MergeClipInput> = req
+        .inputs
+        .into_iter()
+        .map(|c| MergeClipInput {
+            input_fd: c.input_fd,
+            input_hint: c.input_hint,
+            chapter_title: c.chapter_title,
+        })
+        .collect();
+    let core_req = MergeRequest {
+        inputs: &core_inputs,
+        output_fd: req.output_fd,
+        output_format: req.output_format.as_deref(),
+        output_hint: &req.output_hint,
+        create_chapters: req.create_chapters,
+    };
+    let token_ref = cancel.as_deref().map(|c| &c.inner);
+
+    llme_core::merge_fds(&core_req, token_ref, |upd| {
         if let Some(ref cb) = callback {
             cb.on_progress(upd.into());
         }

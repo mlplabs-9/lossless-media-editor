@@ -201,4 +201,40 @@
     <string name="trim_bar_summary_fmt">%1$s → %2$s · %3$s · %4$s</string>
     <string name="trim_save_btn">ट्रिम व सेव</string>
     <string name="trim_save_badge_fmt">लॉसलेस ट्रिम: %1$s</string>
+
+    <!-- लॉसलेस मर्ज (v0.6.0) -->
+    <string name="nav_merge">मर्ज</string>
+    <string name="merge_home_title">लॉसलेस मर्ज (क्लिप्स जोड़ें)</string>
+    <string name="merge_home_desc">एक जैसी 2 या ज़्यादा वीडियो/ऑडियो क्लिप्स को बिना री-एन्कोडिंग के एक फ़ाइल में जोड़ें।</string>
+    <string name="merge_home_cta">मर्ज खोलें</string>
+    <string name="merge_hero_title">लॉसलेस मर्ज क्यू</string>
+    <string name="merge_hero_sub">एक जैसी क्लिप्स क्रम से जोड़ें — ऑटो स्ट्रीम-मैच जाँच के साथ तुरंत स्ट्रीम कॉपी।</string>
+    <string name="merge_add_clips_btn">क्लिप्स जोड़ें</string>
+    <string name="merge_clear_btn">साफ़ करें</string>
+    <string name="merge_stat_clips">क्लिप्स</string>
+    <string name="merge_stat_dur">कुल अवधि</string>
+    <string name="merge_stat_out">अनुमानित आउटपुट</string>
+    <string name="merge_empty_title">अभी कोई क्लिप नहीं जुड़ी है</string>
+    <string name="merge_empty_sub">बिना क्वालिटी घटाए जोड़ने के लिए एक ही कैमरे की 2+ रिकॉर्डिंग्स, मूवी के हिस्से या पॉडकास्ट पार्ट्स चुनें।</string>
+    <string name="merge_need_two">लॉसलेस मर्ज शुरू करने के लिए कम से कम 2 क्लिप्स जोड़ें।</string>
+    <string name="merge_all_match_fmt">✓ सभी %1$d क्लिप्स की स्ट्रीम्स मेल खाती हैं — तुरंत लॉसलेस मर्ज के लिए तैयार।</string>
+    <string name="merge_mismatch_banner_fmt">⚠ %1$d क्लिप बेस (#1) से मेल नहीं खाती। लॉसलेस मर्ज के लिए कोडेक, रिज़ॉल्यूशन, FPS और ऑडियो रेट एक जैसे होने चाहिए।</string>
+    <string name="merge_drop_mismatch_btn">असंगत क्लिप हटाएँ</string>
+    <string name="merge_base_tag">बेस (#1)</string>
+    <string name="merge_match_tag">✓ मेल खाता है</string>
+    <string name="merge_mismatch_tag">⚠ असंगत</string>
+    <string name="merge_options_title">आउटपुट और चैप्टर्स</string>
+    <string name="merge_container_label">आउटपुट कंटेनर</string>
+    <string name="merge_auto_container_fmt">ऑटो (%1$s)</string>
+    <string name="merge_universal_mkv">MKV (यूनिवर्सल)</string>
+    <string name="merge_universal_mka">MKA (यूनिवर्सल ऑडियो)</string>
+    <string name="merge_auto_chapters_title">हर क्लिप के जोड़ पर ऑटो चैप्टर बनाएँ</string>
+    <string name="merge_auto_chapters_sub">जुड़ने वाले हर हिस्से को MKV/MP4 में अलग चैप्टर के रूप में चिह्नित करता है।</string>
+    <string name="merge_bar_need_two">मर्ज के लिए कम से कम 2 क्लिप्स जोड़ें</string>
+    <string name="merge_bar_blocked_fmt">%1$d असंगत क्लिप के कारण मर्ज रुका है</string>
+    <string name="merge_bar_summary_fmt">%1$d क्लिप्स · %2$s · %3$s</string>
+    <string name="merge_save_btn">मर्ज व सेव</string>
+    <string name="merge_save_badge_fmt">लॉसलेस मर्ज: %1$d क्लिप्स (%2$s)</string>
+    <string name="merge_save_badge_ch_fmt">लॉसलेस मर्ज: %1$d क्लिप्स (%2$s) · ऑटो चैप्टर्स</string>
+    <string name="merge_probe_failed_fmt">%1$d फ़ाइल(ें) पढ़ी नहीं जा सकीं: असमर्थित या खराब मीडिया।</string>
 </resources>

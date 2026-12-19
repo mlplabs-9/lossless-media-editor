@@ -216,6 +216,27 @@ private fun SaveOverlayContent(
                     }
                 }
 
+                if (sheetState.isMergeJob && sheetState.mergeClipCount >= 2) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = okBg,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (sheetState.mergeAutoChapters) R.string.merge_save_badge_ch_fmt
+                                else R.string.merge_save_badge_fmt,
+                                sheetState.mergeClipCount,
+                                formatShortDurUs(sheetState.mergeDurationUs)
+                            ),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = okFg,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+
                 sheetState.trimLabel?.let { tLabel ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),

@@ -1,7 +1,7 @@
 use crate::error::LlmeError;
 use crate::model::{
-    CancelToken, ChapterInfo, ExternalSourceMuxInput, KeyframePair, MediaInfo, ProgressUpdate,
-    RemuxStats, TrackInfo, TrackKind,
+    CancelToken, ChapterInfo, ExternalSourceMuxInput, KeyframePair, MediaInfo, MergeClipInput,
+    ProgressUpdate, RemuxStats, TrackInfo, TrackKind,
 };
 use libc::{c_char, c_double, c_void};
 use llme_ffmpeg_sys as sys;
@@ -558,6 +558,102 @@ where
             req.keep_indices.len() as i32,
             trim_start_us,
             trim_end_us,
+            cancel_ptr,
+            Some(progress_callback),
+            (&mut trampoline as *mut ProgressTrampoline<'_>).cast::<c_void>(),
+            &mut stats,
+            err_buf.as_mut_ptr(),
+            err_buf.len(),
+        )
+    };
+
+    if rc != sys::LLME_OK {
+        return Err(map_rc(rc, c_buf_to_string(&err_buf)));
+    }
+    Ok(RemuxStats {
+        bytes_written: stats.bytes_written,
+        packets_copied: stats.packets_copied,
+    })
+}
+
+pub struct MergeRequest<'a> {
+    pub inputs: &'a [MergeClipInput],
+    pub output_fd: i32,
+    pub output_format: Option<&'a str>,
+    pub output_hint: &'a str,
+    pub create_chapters: bool,
+}
+
+pub fn merge_fds<F>(
+    req: &MergeRequest<'_>,
+    cancel: Option<&CancelToken>,
+    mut on_progress: F,
+) -> Result<RemuxStats, LlmeError>
+where
+    F: FnMut(ProgressUpdate),
+{
+    if req.inputs.len() < 2 {
+        return Err(LlmeError::InvalidArgument(
+            "At least 2 clips are required for lossless merge".to_string(),
+        ));
+    }
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(LlmeError::Cancelled);
+    }
+
+    let c_out_hint = CString::new(req.output_hint)
+        .map_err(|_| LlmeError::InvalidArgument("Output hint contains null byte".to_string()))?;
+    let c_out_fmt = match req.output_format {
+        Some(f) if !f.is_empty() => Some(CString::new(f).map_err(|_| {
+            LlmeError::InvalidArgument("Output format contains null byte".to_string())
+        })?),
+        _ => None,
+    };
+
+    let mut c_hints: Vec<CString> = Vec::with_capacity(req.inputs.len());
+    let mut c_titles: Vec<Option<CString>> = Vec::with_capacity(req.inputs.len());
+    for inp in req.inputs {
+        c_hints.push(CString::new(inp.input_hint.as_str()).map_err(|_| {
+            LlmeError::InvalidArgument("Clip filename contains null byte".to_string())
+        })?);
+        let title_cs = match inp.chapter_title {
+            Some(ref t) if !t.is_empty() => Some(CString::new(t.as_str()).map_err(|_| {
+                LlmeError::InvalidArgument("Chapter title contains null byte".to_string())
+            })?),
+            _ => None,
+        };
+        c_titles.push(title_cs);
+    }
+
+    let c_specs: Vec<sys::LlmeMergeInputSpec> = req
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(i, inp)| sys::LlmeMergeInputSpec {
+            fd: inp.input_fd,
+            filename_hint: c_hints[i].as_ptr(),
+            chapter_title: c_titles[i]
+                .as_ref()
+                .map_or(std::ptr::null(), |s| s.as_ptr()),
+        })
+        .collect();
+
+    let mut trampoline = ProgressTrampoline {
+        cb: &mut on_progress,
+    };
+    let mut stats = sys::LlmeRemuxStats::default();
+    let mut err_buf = [0 as c_char; 512];
+    let cancel_ptr = cancel.map_or(std::ptr::null(), CancelToken::as_ptr);
+
+    // SAFETY: All owned CStrings and input spec slice remain live until after llme_merge_fds returns.
+    let rc = unsafe {
+        sys::llme_merge_fds(
+            c_specs.as_ptr(),
+            c_specs.len() as i32,
+            req.output_fd,
+            c_out_fmt.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            c_out_hint.as_ptr(),
+            i32::from(req.create_chapters),
             cancel_ptr,
             Some(progress_callback),
             (&mut trampoline as *mut ProgressTrampoline<'_>).cast::<c_void>(),

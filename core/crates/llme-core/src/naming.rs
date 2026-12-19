@@ -1,6 +1,6 @@
 use crate::model::{
-    ContainerCompatStatus, ContainerOption, DuplicatePlan, MediaInfo, OutputFolder, OutputPlan,
-    RemuxCompatibility, TrackInfo, TrackKind,
+    ContainerCompatStatus, ContainerOption, DuplicatePlan, MediaInfo, MergeClipCheck,
+    MergeCompatibility, OutputFolder, OutputPlan, RemuxCompatibility, TrackInfo, TrackKind,
 };
 use std::collections::HashSet;
 
@@ -599,5 +599,188 @@ pub fn resolve_duplicate_name(
         target_filename: format_name(Some(next)),
         show_rename_checkbox: can_rename_existing,
         rename_existing_to: rename_to,
+    }
+}
+
+fn mergeable_tracks(info: &MediaInfo) -> Vec<&TrackInfo> {
+    info.tracks
+        .iter()
+        .filter(|t| {
+            !t.is_attached_pic
+                && matches!(
+                    t.kind,
+                    TrackKind::Video | TrackKind::Audio | TrackKind::Subtitle
+                )
+        })
+        .collect()
+}
+
+pub fn plan_merge_output(base: &MediaInfo, target_container: Option<&str>) -> OutputPlan {
+    let keep_indices: Vec<i32> = mergeable_tracks(base)
+        .into_iter()
+        .map(|t| t.stream_index)
+        .collect();
+    let mut plan = plan_remux_output_with_target(base, &keep_indices, target_container);
+    let raw_stem = plan
+        .base_name
+        .strip_suffix("_llme")
+        .unwrap_or(&plan.base_name);
+    plan.base_name = format!("{}_merged", sanitize_filename(raw_stem));
+    plan
+}
+
+pub fn evaluate_merge_compatibility(
+    clips: &[MediaInfo],
+    target_container: Option<&str>,
+) -> MergeCompatibility {
+    if clips.is_empty() {
+        return MergeCompatibility {
+            is_ready: false,
+            effective_container: target_container
+                .filter(|s| !s.is_empty())
+                .unwrap_or("mkv")
+                .to_lowercase(),
+            has_video: true,
+            total_duration_us: 0,
+            total_size_bytes: 0,
+            incompatible_count: 0,
+            clip_checks: Vec::new(),
+        };
+    }
+
+    let base = &clips[0];
+    let base_tracks = mergeable_tracks(base);
+    let base_videos: Vec<&TrackInfo> = base_tracks
+        .iter()
+        .copied()
+        .filter(|t| t.kind == TrackKind::Video)
+        .collect();
+    let base_audios: Vec<&TrackInfo> = base_tracks
+        .iter()
+        .copied()
+        .filter(|t| t.kind == TrackKind::Audio)
+        .collect();
+    let has_video = !base_videos.is_empty();
+
+    let plan = plan_merge_output(base, target_container);
+    let eff_container = plan.extension;
+
+    let mut total_duration_us = 0i64;
+    let mut total_size_bytes = 0i64;
+    let mut incompatible_count = 0i32;
+    let mut clip_checks = Vec::with_capacity(clips.len());
+
+    for (idx, clip) in clips.iter().enumerate() {
+        total_duration_us += clip.duration_us.max(0);
+        total_size_bytes += clip.file_size.max(0);
+
+        if idx == 0 {
+            let mut base_reasons = Vec::new();
+            if base_tracks.is_empty() {
+                base_reasons.push("No mergeable video or audio stream found".to_string());
+            }
+            let ok = base_reasons.is_empty();
+            if !ok {
+                incompatible_count += 1;
+            }
+            clip_checks.push(MergeClipCheck {
+                clip_index: 0,
+                is_compatible: ok,
+                reasons: base_reasons,
+            });
+            continue;
+        }
+
+        let cur_tracks = mergeable_tracks(clip);
+        let cur_videos: Vec<&TrackInfo> = cur_tracks
+            .iter()
+            .copied()
+            .filter(|t| t.kind == TrackKind::Video)
+            .collect();
+        let cur_audios: Vec<&TrackInfo> = cur_tracks
+            .iter()
+            .copied()
+            .filter(|t| t.kind == TrackKind::Audio)
+            .collect();
+
+        let mut reasons = Vec::new();
+        if base_videos.is_empty() != cur_videos.is_empty() {
+            if !base_videos.is_empty() {
+                reasons.push("Missing video stream (audio-only file)".to_string());
+            } else {
+                reasons.push("Contains video stream (Base #1 is audio-only)".to_string());
+            }
+        } else if let (Some(bv), Some(cv)) = (base_videos.first(), cur_videos.first()) {
+            if !bv.codec_name.eq_ignore_ascii_case(&cv.codec_name) {
+                reasons.push(format!(
+                    "Video codec: {} ≠ {}",
+                    cv.codec_name.to_uppercase(),
+                    bv.codec_name.to_uppercase()
+                ));
+            }
+            if bv.width > 0 && cv.width > 0 && (bv.width != cv.width || bv.height != cv.height) {
+                reasons.push(format!(
+                    "Resolution: {}×{} ≠ {}×{}",
+                    cv.width, cv.height, bv.width, bv.height
+                ));
+            }
+            if bv.fps > 0.0 && cv.fps > 0.0 && (bv.fps - cv.fps).abs() > 0.5 {
+                reasons.push(format!("FPS: {:.2} ≠ {:.2}", cv.fps, bv.fps));
+            }
+            if bv.bit_depth > 0 && cv.bit_depth > 0 && bv.bit_depth != cv.bit_depth {
+                reasons.push(format!(
+                    "Bit depth: {}-bit ≠ {}-bit",
+                    cv.bit_depth, bv.bit_depth
+                ));
+            }
+        }
+
+        if base_audios.is_empty() != cur_audios.is_empty() {
+            if !base_audios.is_empty() {
+                reasons.push("Missing audio stream".to_string());
+            } else {
+                reasons.push("Extra audio stream (Base #1 has no audio)".to_string());
+            }
+        } else if let (Some(ba), Some(ca)) = (base_audios.first(), cur_audios.first()) {
+            if !ba.codec_name.eq_ignore_ascii_case(&ca.codec_name) {
+                reasons.push(format!(
+                    "Audio codec: {} ≠ {}",
+                    ca.codec_name.to_uppercase(),
+                    ba.codec_name.to_uppercase()
+                ));
+            }
+            if ba.channels > 0 && ca.channels > 0 && ba.channels != ca.channels {
+                reasons.push(format!(
+                    "Audio channels: {} ch ≠ {} ch",
+                    ca.channels, ba.channels
+                ));
+            }
+            if ba.sample_rate > 0 && ca.sample_rate > 0 && ba.sample_rate != ca.sample_rate {
+                reasons.push(format!(
+                    "Sample rate: {} Hz ≠ {} Hz",
+                    ca.sample_rate, ba.sample_rate
+                ));
+            }
+        }
+
+        let is_ok = reasons.is_empty();
+        if !is_ok {
+            incompatible_count += 1;
+        }
+        clip_checks.push(MergeClipCheck {
+            clip_index: idx as i32,
+            is_compatible: is_ok,
+            reasons,
+        });
+    }
+
+    MergeCompatibility {
+        is_ready: clips.len() >= 2 && incompatible_count == 0,
+        effective_container: eff_container,
+        has_video,
+        total_duration_us,
+        total_size_bytes,
+        incompatible_count,
+        clip_checks,
     }
 }

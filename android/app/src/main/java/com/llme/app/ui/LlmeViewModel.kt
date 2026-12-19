@@ -1,4 +1,8 @@
 package com.llme.app.ui
+import com.llme.bridge.FfiMergeCompatibility
+import com.llme.app.service.MergeClipJobInput
+import android.provider.OpenableColumns
+import android.content.Intent
 import kotlin.math.abs
 import com.llme.bridge.FfiKeyframePair
 import com.llme.bridge.FfiChapterInfo
@@ -50,6 +54,7 @@ import kotlinx.coroutines.withContext
 enum class AppTab {
     HOME,
     WORKSPACE,
+    MERGE,
     SETTINGS
 }
 
@@ -193,6 +198,19 @@ data class TrimSessionState(
     }
 }
 
+data class MergeClipItem(
+    val uid: String,
+    val uri: Uri,
+    val info: FfiMediaInfo
+)
+
+data class MergeSessionState(
+    val clips: List<MergeClipItem> = emptyList(),
+    val autoChapters: Boolean = true,
+    val targetContainer: String? = null,
+    val isAddingClips: Boolean = false
+)
+
 data class ActiveMediaSession(
     val uri: Uri,
     val info: FfiMediaInfo,
@@ -211,6 +229,10 @@ data class SaveSheetState(
     val trimStartUs: Long = 0L,
     val trimEndUs: Long = 0L,
     val trimLabel: String? = null,
+    val isMergeJob: Boolean = false,
+    val mergeClipCount: Int = 0,
+    val mergeDurationUs: Long = 0L,
+    val mergeAutoChapters: Boolean = false,
     val keepIndices: List<Int>,
     val basePlan: FfiOutputPlan,
     val editableBaseName: String,
@@ -263,6 +285,7 @@ data class UiState(
     val activeSession: ActiveMediaSession? = null,
     val pendingExternalImport: PendingExternalImport? = null,
     val editingExternalTrack: ExternalTrackItem? = null,
+    val mergeState: MergeSessionState = MergeSessionState(),
     val saveSheet: SaveSheetState? = null
 )
 
@@ -802,6 +825,170 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun resolveUriDisplayName(uri: Uri): String {
+        runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val name = cursor.getString(0)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "clip.mkv" } ?: "clip.mkv"
+    }
+
+    fun addMergeClipUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _uiState.update {
+            it.copy(
+                bannerMessage = null,
+                mergeState = it.mergeState.copy(isAddingClips = true)
+            )
+        }
+        viewModelScope.launch {
+            val probed = mutableListOf<MergeClipItem>()
+            var failedCount = 0
+            withContext(Dispatchers.IO) {
+                for (uri in uris) {
+                    runCatching {
+                        appContext.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                    val name = resolveUriDisplayName(uri)
+                    val info = runCatching {
+                        val pfd = appContext.contentResolver.openFileDescriptor(uri, "r")
+                            ?: error("Unable to open clip")
+                        pfd.use { fdObj ->
+                            LlmeNative.inspectFd(fdObj.fd, name)
+                        }
+                    }.getOrNull()
+                    if (info != null) {
+                        probed.add(
+                            MergeClipItem(
+                                uid = UUID.randomUUID().toString(),
+                                uri = uri,
+                                info = info
+                            )
+                        )
+                    } else {
+                        failedCount++
+                    }
+                }
+            }
+            _uiState.update { state ->
+                state.copy(
+                    bannerMessage = if (failedCount > 0) {
+                        appContext.getString(R.string.merge_probe_failed_fmt, failedCount)
+                    } else state.bannerMessage,
+                    mergeState = state.mergeState.copy(
+                        clips = state.mergeState.clips + probed,
+                        isAddingClips = false
+                    )
+                )
+            }
+        }
+    }
+
+    fun moveMergeClip(uid: String, delta: Int) {
+        _uiState.update { state ->
+            val list = state.mergeState.clips.toMutableList()
+            val idx = list.indexOfFirst { it.uid == uid }
+            val target = idx + delta
+            if (idx !in list.indices || target !in list.indices) return@update state
+            val item = list.removeAt(idx)
+            list.add(target, item)
+            state.copy(mergeState = state.mergeState.copy(clips = list))
+        }
+    }
+
+    fun removeMergeClip(uid: String) {
+        _uiState.update { state ->
+            val kept = state.mergeState.clips.filterNot { it.uid == uid }
+            state.copy(
+                mergeState = state.mergeState.copy(
+                    clips = kept,
+                    targetContainer = if (kept.isEmpty()) null else state.mergeState.targetContainer
+                )
+            )
+        }
+    }
+
+    fun removeIncompatibleMergeClips() {
+        val compat = evaluateMergeCompatibility() ?: return
+        val keepIndices = compat.clipChecks
+            .filter { it.isCompatible }
+            .map { it.clipIndex }
+            .toSet()
+        _uiState.update { state ->
+            val kept = state.mergeState.clips.filterIndexed { idx, _ -> idx in keepIndices }
+            state.copy(mergeState = state.mergeState.copy(clips = kept))
+        }
+    }
+
+    fun clearMergeClips() {
+        _uiState.update { state ->
+            state.copy(
+                mergeState = state.mergeState.copy(
+                    clips = emptyList(),
+                    targetContainer = null
+                )
+            )
+        }
+    }
+
+    fun setMergeTargetContainer(container: String?) {
+        _uiState.update { state ->
+            state.copy(mergeState = state.mergeState.copy(targetContainer = container))
+        }
+    }
+
+    fun toggleMergeAutoChapters() {
+        _uiState.update { state ->
+            state.copy(
+                mergeState = state.mergeState.copy(autoChapters = !state.mergeState.autoChapters)
+            )
+        }
+    }
+
+    fun evaluateMergeCompatibility(): FfiMergeCompatibility? {
+        val ms = _uiState.value.mergeState
+        if (ms.clips.isEmpty()) return null
+        return runCatching {
+            LlmeNative.evaluateMergeCompatibility(
+                ms.clips.map { it.info },
+                ms.targetContainer
+            )
+        }.getOrNull()
+    }
+
+    fun openMergeSaveDialog() {
+        val ms = _uiState.value.mergeState
+        if (ms.clips.size < 2) return
+        val compat = evaluateMergeCompatibility() ?: return
+        if (!compat.isReady) return
+
+        val plan = LlmeNative.planMergeOutput(ms.clips.first().info, ms.targetContainer)
+        val estBytes = compat.totalSizeBytes.coerceAtLeast(32L * 1024L)
+        openSaveSheetInternal(
+            isSingleExtract = false,
+            keepIndices = emptyList(),
+            plan = plan,
+            estimatedBytes = estBytes,
+            isMergeJob = true,
+            mergeClipCount = ms.clips.size,
+            mergeDurationUs = compat.totalDurationUs,
+            mergeAutoChapters = ms.autoChapters
+        )
+    }
+
     fun evaluateRemuxCompatibility(): FfiRemuxCompatibility? {
         val session = _uiState.value.activeSession ?: return null
         val ordered = session.info.tracks
@@ -909,7 +1096,11 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         externalSyncedCount: Int = 0,
         trimStartUs: Long = 0L,
         trimEndUs: Long = 0L,
-        trimLabel: String? = null
+        trimLabel: String? = null,
+        isMergeJob: Boolean = false,
+        mergeClipCount: Int = 0,
+        mergeDurationUs: Long = 0L,
+        mergeAutoChapters: Boolean = false
     ) {
         viewModelScope.launch {
             val mediaRoot = activeMediaRootUri()
@@ -943,6 +1134,10 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                         trimStartUs = trimStartUs,
                         trimEndUs = trimEndUs,
                         trimLabel = trimLabel,
+                        isMergeJob = isMergeJob,
+                        mergeClipCount = mergeClipCount,
+                        mergeDurationUs = mergeDurationUs,
+                        mergeAutoChapters = mergeAutoChapters,
                         keepIndices = keepIndices,
                         basePlan = plan,
                         editableBaseName = plan.baseName,
@@ -1203,7 +1398,6 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun confirmAndStartSave() {
-        val session = _uiState.value.activeSession ?: return
         val sheet = _uiState.value.saveSheet ?: return
         if (!sheet.canSave) return
 
@@ -1216,6 +1410,40 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             canRenameExisting = sheet.canRenameExisting
         )
         val plainExistingName = StorageManager.formatNormalizedPlainName(cleanBase, sheet.extension)
+
+        if (sheet.isMergeJob) {
+            val ms = _uiState.value.mergeState
+            if (ms.clips.size < 2) return
+            val mergeJobInputs = ms.clips.map { clip ->
+                MergeClipJobInput(
+                    uri = clip.uri,
+                    fileName = clip.info.fileName,
+                    chapterTitle = clip.info.fileName.substringBeforeLast('.').ifBlank { clip.info.fileName }
+                )
+            }
+            val totalSourceSize = ms.clips.sumOf { it.info.fileSize.coerceAtLeast(0L) }
+            val config = ProcessingJobConfig(
+                inputUri = ms.clips.first().uri,
+                inputFileName = ms.clips.first().info.fileName,
+                sourceFileSizeBytes = totalSourceSize,
+                estimatedOutputBytes = sheet.estimatedBytes,
+                keepIndices = emptyList(),
+                externalInputs = emptyList(),
+                mergeInputs = mergeJobInputs,
+                mergeCreateChapters = ms.autoChapters,
+                muxerFormat = sheet.muxerFormat,
+                extension = sheet.extension,
+                baseName = cleanBase,
+                targetFilename = finalDup.targetFilename,
+                existingToRenameFrom = if (finalDup.renameExistingTo != null) plainExistingName else null,
+                existingToRenameTo = finalDup.renameExistingTo,
+                destination = sheet.destination
+            )
+            ProcessingCoordinator.startJob(appContext, config)
+            return
+        }
+
+        val session = _uiState.value.activeSession ?: return
 
         val videoFps = session.info.tracks
             .firstOrNull { it.kind == FfiTrackKind.VIDEO && it.streamIndex in session.selectedTrackIndices }

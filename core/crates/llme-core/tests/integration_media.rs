@@ -733,8 +733,7 @@ fn lossless_trim_keyframes_chapters_and_audio_exact() {
             output_hint: "trimmed_next_kf.mkv",
             keep_indices: &[0, 1],
         };
-        remux_range_fd(&req, 4_000_000, 0, None, |_| {})
-            .expect("Next KF trim succeeds");
+        remux_range_fd(&req, 4_000_000, 0, None, |_| {}).expect("Next KF trim succeeds");
     }
     let next_info = inspect_path(&trimmed_next).expect("probe trimmed_next_kf.mkv");
     assert!(
@@ -790,6 +789,181 @@ fn lossless_trim_keyframes_chapters_and_audio_exact() {
         a_info.duration_us >= 2_600_000 && a_info.duration_us <= 3_400_000,
         "expected ~3s trimmed audio, got {} us",
         a_info.duration_us
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lossless_merge_video_audio_chapters_and_mismatch_detection() {
+    use llme_core::{
+        evaluate_merge_compatibility, merge_fds, plan_merge_output, MergeClipInput, MergeRequest,
+    };
+    use std::os::fd::AsRawFd;
+
+    let dir = temp_test_dir("merge_e2e");
+    let part1 = dir.join("clip_01.mkv");
+    let part2 = dir.join("clip_02.mkv");
+    let bad_res = dir.join("clip_mismatch.mkv");
+
+    for (out, freq, size) in [
+        (&part1, "440", "320x240"),
+        (&part2, "520", "320x240"),
+        (&bad_res, "440", "160x120"),
+    ] {
+        let st = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("testsrc2=size={size}:rate=30:duration=3"),
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=frequency={freq}:sample_rate=48000:duration=3"),
+                "-c:v",
+                "libx264",
+                "-g",
+                "30",
+                "-c:a",
+                "aac",
+                out.to_str().unwrap(),
+            ])
+            .status()
+            .expect("ffmpeg must be installed");
+        assert!(st.success(), "failed generating {:?}", out);
+    }
+
+    let i1 = inspect_path(&part1).unwrap();
+    let i2 = inspect_path(&part2).unwrap();
+    let ib = inspect_path(&bad_res).unwrap();
+
+    // 1. Compatibility validator accepts matching pair and flags mismatched resolution
+    let ok_compat = evaluate_merge_compatibility(&[i1.clone(), i2.clone()], None);
+    assert!(ok_compat.is_ready);
+    assert_eq!(ok_compat.incompatible_count, 0);
+    assert!(ok_compat.has_video);
+
+    let bad_compat = evaluate_merge_compatibility(&[i1.clone(), i2.clone(), ib], None);
+    assert!(!bad_compat.is_ready);
+    assert_eq!(bad_compat.incompatible_count, 1);
+    assert!(!bad_compat.clip_checks[2].is_compatible);
+    assert!(bad_compat.clip_checks[2]
+        .reasons
+        .iter()
+        .any(|r| r.contains("Resolution")));
+
+    let plan = plan_merge_output(&i1, None);
+    assert_eq!(plan.base_name, "clip_01_merged");
+    assert_eq!(plan.extension, "mkv");
+
+    // 2. Lossless merge with auto-chapters + monotonic 0..100% progress
+    let merged_mkv = dir.join("clip_01_merged.mkv");
+    {
+        let f1 = fs::File::open(&part1).unwrap();
+        let f2 = fs::File::open(&part2).unwrap();
+        let out_f = fs::File::create(&merged_mkv).unwrap();
+        let inputs = vec![
+            MergeClipInput {
+                input_fd: f1.as_raw_fd(),
+                input_hint: "clip_01.mkv".to_string(),
+                chapter_title: Some("Opening Part".to_string()),
+            },
+            MergeClipInput {
+                input_fd: f2.as_raw_fd(),
+                input_hint: "clip_02.mkv".to_string(),
+                chapter_title: Some("Second Part".to_string()),
+            },
+        ];
+        let req = MergeRequest {
+            inputs: &inputs,
+            output_fd: out_f.as_raw_fd(),
+            output_format: Some("matroska"),
+            output_hint: "clip_01_merged.mkv",
+            create_chapters: true,
+        };
+        let mut last_pct = -1.0f64;
+        let stats = merge_fds(&req, None, |u| {
+            assert!(u.progress_pct + 1e-9 >= last_pct);
+            last_pct = u.progress_pct;
+        })
+        .expect("lossless merge succeeds");
+        assert!(stats.packets_copied > 50);
+        assert!((last_pct - 100.0).abs() < 1e-6);
+    }
+
+    let merged_info = inspect_path(&merged_mkv).expect("probe merged mkv");
+    assert_eq!(merged_info.video_count(), 1);
+    assert_eq!(merged_info.audio_count(), 1);
+    assert!(
+        merged_info.duration_us >= 5_200_000 && merged_info.duration_us <= 6_800_000,
+        "expected ~6s merged video, got {} us",
+        merged_info.duration_us
+    );
+    assert_eq!(merged_info.chapters.len(), 2);
+    assert_eq!(merged_info.chapters[0].title, "Opening Part");
+    assert_eq!(merged_info.chapters[1].title, "Second Part");
+
+    // 3. Audio-only lossless merge (2s + 2s -> ~4s)
+    let a1 = dir.join("pod_1.m4a");
+    let a2 = dir.join("pod_2.m4a");
+    for (out, freq) in [(&a1, "440"), (&a2, "660")] {
+        let st = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=frequency={freq}:sample_rate=48000:duration=2"),
+                "-c:a",
+                "aac",
+                out.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+    let merged_m4a = dir.join("pod_merged.m4a");
+    {
+        let f1 = fs::File::open(&a1).unwrap();
+        let f2 = fs::File::open(&a2).unwrap();
+        let out_f = fs::File::create(&merged_m4a).unwrap();
+        let inputs = vec![
+            MergeClipInput {
+                input_fd: f1.as_raw_fd(),
+                input_hint: "pod_1.m4a".to_string(),
+                chapter_title: None,
+            },
+            MergeClipInput {
+                input_fd: f2.as_raw_fd(),
+                input_hint: "pod_2.m4a".to_string(),
+                chapter_title: None,
+            },
+        ];
+        let req = MergeRequest {
+            inputs: &inputs,
+            output_fd: out_f.as_raw_fd(),
+            output_format: Some("ipod"),
+            output_hint: "pod_merged.m4a",
+            create_chapters: false,
+        };
+        merge_fds(&req, None, |_| {}).expect("audio-only merge succeeds");
+    }
+    let ma_info = inspect_path(&merged_m4a).expect("probe merged m4a");
+    assert_eq!(ma_info.audio_count(), 1);
+    assert!(
+        ma_info.duration_us >= 3_400_000 && ma_info.duration_us <= 4_600_000,
+        "expected ~4s merged audio, got {} us",
+        ma_info.duration_us
     );
 
     let _ = fs::remove_dir_all(&dir);

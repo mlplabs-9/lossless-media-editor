@@ -260,7 +260,7 @@ fun PrimaryTrackMetadataDialog(
                     // 1. Track Title
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = stringResource(R.string.ext_track_title_label),
+                            text = stringResource(R.string.meta_title_label),
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -493,19 +493,19 @@ fun PrimaryTrackMetadataDialog(
                     // 3. Default & Forced Flag Toggle Cards
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = stringResource(R.string.ext_track_flags_label),
+                            text = stringResource(R.string.meta_flags_label),
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         MetaFlagToggleCard(
-                            title = stringResource(R.string.flag_default),
+                            title = stringResource(R.string.meta_flag_default),
                             description = stringResource(R.string.meta_default_desc),
                             checked = isDefault,
                             onToggle = { isDefault = !isDefault }
                         )
                         MetaFlagToggleCard(
-                            title = stringResource(R.string.flag_forced),
+                            title = stringResource(R.string.meta_flag_forced),
                             description = stringResource(
                                 if (track.kind == FfiTrackKind.SUBTITLE) R.string.meta_forced_sub_desc
                                 else R.string.meta_forced_other_desc

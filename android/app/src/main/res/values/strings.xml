@@ -242,12 +242,16 @@
     <string name="meta_edit_btn">Edit</string>
     <string name="meta_edited_tag">EDITED</string>
     <string name="meta_modal_title">Edit Track Metadata</string>
+    <string name="meta_title_label">Track title</string>
+    <string name="meta_flags_label">Track flags</string>
+    <string name="meta_flag_default">Default</string>
+    <string name="meta_flag_forced">Forced</string>
     <string name="meta_title_placeholder">Optional track title (blank clears)</string>
     <string name="meta_lang_section_label">Language (lowercase ISO standard)</string>
     <string name="meta_std_3">3-letter · ISO 639-2 (Best)</string>
     <string name="meta_std_2">2-letter · ISO 639-1</string>
     <string name="meta_std_mp4_note">MP4 / MOV / M4A containers only support 3-letter lowercase ISO 639-2 codes.</string>
-    <string name="meta_std_auto_note_fmt">Opened in %1$d-letter mode to match this track's existing tag.</string>
+    <string name="meta_std_auto_note_fmt">Opened in %1$d-letter mode to match the existing track tag.</string>
     <string name="meta_lang_search_hint">Search 65+ languages…</string>
     <string name="meta_lang_no_match">No matching language — you can still type any lowercase ISO code.</string>
     <string name="meta_default_desc">Players automatically choose this track when playback starts (e.g., auto-play Hindi audio).</string>

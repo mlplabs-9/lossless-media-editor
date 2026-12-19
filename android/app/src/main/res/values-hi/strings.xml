@@ -242,6 +242,10 @@
     <string name="meta_edit_btn">एडिट</string>
     <string name="meta_edited_tag">बदला गया</string>
     <string name="meta_modal_title">ट्रैक मेटाडेटा एडिट करें</string>
+    <string name="meta_title_label">ट्रैक का नाम (Title)</string>
+    <string name="meta_flags_label">ट्रैक फ़्लैग्स</string>
+    <string name="meta_flag_default">Default (डिफ़ॉल्ट)</string>
+    <string name="meta_flag_forced">Forced (फ़ोर्स्ड)</string>
     <string name="meta_title_placeholder">वैकल्पिक ट्रैक नाम (खाली पर हटेगा)</string>
     <string name="meta_lang_section_label">भाषा टैग (छोटे अक्षरों में ISO मानक)</string>
     <string name="meta_std_3">3-अक्षर · ISO 639-2 (सर्वोत्तम)</string>

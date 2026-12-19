@@ -237,4 +237,30 @@
     <string name="merge_save_badge_fmt">लॉसलेस मर्ज: %1$d क्लिप्स (%2$s)</string>
     <string name="merge_save_badge_ch_fmt">लॉसलेस मर्ज: %1$d क्लिप्स (%2$s) · ऑटो चैप्टर्स</string>
     <string name="merge_probe_failed_fmt">%1$d फ़ाइल(ें) पढ़ी नहीं जा सकीं: असमर्थित या खराब मीडिया।</string>
+
+    <!-- मुख्य ट्रैक मेटाडेटा एडिटिंग (v0.7.0) -->
+    <string name="meta_edit_btn">एडिट</string>
+    <string name="meta_edited_tag">बदला गया</string>
+    <string name="meta_modal_title">ट्रैक मेटाडेटा एडिट करें</string>
+    <string name="meta_title_label">ट्रैक का नाम (Title)</string>
+    <string name="meta_flags_label">ट्रैक फ़्लैग्स</string>
+    <string name="meta_flag_default">Default (डिफ़ॉल्ट)</string>
+    <string name="meta_flag_forced">Forced (फ़ोर्स्ड)</string>
+    <string name="meta_title_placeholder">वैकल्पिक ट्रैक नाम (खाली पर हटेगा)</string>
+    <string name="meta_lang_section_label">भाषा टैग (छोटे अक्षरों में ISO मानक)</string>
+    <string name="meta_std_3">3-अक्षर · ISO 639-2 (सर्वोत्तम)</string>
+    <string name="meta_std_2">2-अक्षर · ISO 639-1</string>
+    <string name="meta_std_mp4_note">MP4 / MOV / M4A फ़ॉर्मेट केवल 3 छोटे अक्षरों (ISO 639-2) का भाषा टैग ही सपोर्ट करते हैं।</string>
+    <string name="meta_std_auto_note_fmt">इस ट्रैक के मौजूदा टैग के अनुसार %1$d-अक्षर मानक अपने आप खुला है।</string>
+    <string name="meta_lang_search_hint">65+ भाषाएँ खोजें…</string>
+    <string name="meta_lang_no_match">कोई मिलान नहीं — आप सीधे कोई भी लोअरकेस ISO कोड लिख सकते हैं।</string>
+    <string name="meta_default_desc">वीडियो खुलते ही प्लेयर इस ट्रैक को अपने आप चलाएगा (जैसे हिंदी ऑडियो अपने आप चुनना)।</string>
+    <string name="meta_forced_sub_desc">सबटाइटल बंद (OFF) होने पर भी अपने आप दिखेगा (विदेशी संवाद या बोर्ड के अनुवाद के लिए)।</string>
+    <string name="meta_forced_other_desc">यह फ़्लैग मुख्यतः सबटाइटल के लिए होता है; ज़्यादातर प्लेयर वीडियो/ऑडियो पर इसे अनदेखा करते हैं।</string>
+    <string name="meta_reset_btn">रीसेट</string>
+    <string name="meta_apply_btn">लागू करें</string>
+    <string name="meta_reset_all_btn">सभी रीसेट करें</string>
+    <string name="meta_strip_summary_fmt">✓ %1$d मुख्य ट्रैक का मेटाडेटा बदला गया — लॉसलेस सेव होगा</string>
+    <string name="meta_save_badge_fmt">मेटाडेटा बदला गया: %1$d ट्रैक (लॉसलेस स्ट्रीम कॉपी)</string>
+    <string name="meta_bar_summary_fmt">%1$d ट्रैक्स · %2$d बदले गए · %3$s</string>
 </resources>

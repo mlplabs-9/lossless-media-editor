@@ -1,8 +1,9 @@
 use crate::error::LlmeError;
 use crate::model::{
     CancelToken, ChapterInfo, ExternalSourceMuxInput, KeyframePair, MediaInfo, MergeClipInput,
-    ProgressUpdate, RemuxStats, TrackInfo, TrackKind,
+    ProgressUpdate, RemuxStats, TrackInfo, TrackKind, TrackMetaOverride,
 };
+use crate::naming::normalize_language_for_container;
 use libc::{c_char, c_double, c_void};
 use llme_ffmpeg_sys as sys;
 use std::ffi::{CStr, CString};
@@ -19,6 +20,65 @@ pub struct RemuxRequest<'a> {
     pub output_format: Option<&'a str>,
     pub output_hint: &'a str,
     pub keep_indices: &'a [i32],
+    pub track_overrides: &'a [TrackMetaOverride],
+}
+
+struct OwnedMetaOverrides {
+    _titles: Vec<Option<CString>>,
+    _langs: Vec<Option<CString>>,
+    specs: Vec<sys::LlmeTrackMetaOverride>,
+}
+
+fn build_c_meta_overrides(
+    overrides: &[TrackMetaOverride],
+    container_hint: Option<&str>,
+) -> Result<OwnedMetaOverrides, LlmeError> {
+    let mut titles = Vec::with_capacity(overrides.len());
+    let mut langs = Vec::with_capacity(overrides.len());
+    let mut specs = Vec::with_capacity(overrides.len());
+
+    for ov in overrides {
+        let c_title = match ov.title {
+            Some(ref t) => Some(CString::new(t.trim()).map_err(|_| {
+                LlmeError::InvalidArgument("Track title contains null byte".to_string())
+            })?),
+            None => None,
+        };
+        let c_lang = match ov.language {
+            Some(ref l) => {
+                let norm = normalize_language_for_container(l, container_hint);
+                Some(CString::new(norm).map_err(|_| {
+                    LlmeError::InvalidArgument("Track language contains null byte".to_string())
+                })?)
+            }
+            None => None,
+        };
+        let title_ptr = c_title.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        let lang_ptr = c_lang.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        titles.push(c_title);
+        langs.push(c_lang);
+        specs.push(sys::LlmeTrackMetaOverride {
+            stream_index: ov.stream_index,
+            title: title_ptr,
+            language: lang_ptr,
+            set_default: match ov.set_default {
+                Some(true) => 1,
+                Some(false) => 0,
+                None => -1,
+            },
+            set_forced: match ov.set_forced {
+                Some(true) => 1,
+                Some(false) => 0,
+                None => -1,
+            },
+        });
+    }
+
+    Ok(OwnedMetaOverrides {
+        _titles: titles,
+        _langs: langs,
+        specs,
+    })
 }
 
 fn c_buf_to_string(buf: &[c_char]) -> String {
@@ -186,64 +246,12 @@ unsafe extern "C" fn progress_callback(
 pub fn remux_fd<F>(
     req: &RemuxRequest<'_>,
     cancel: Option<&CancelToken>,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<RemuxStats, LlmeError>
 where
     F: FnMut(ProgressUpdate),
 {
-    if req.keep_indices.is_empty() {
-        return Err(LlmeError::InvalidArgument(
-            "At least one track must be selected".to_string(),
-        ));
-    }
-    if cancel.is_some_and(CancelToken::is_cancelled) {
-        return Err(LlmeError::Cancelled);
-    }
-
-    let c_in_hint = CString::new(req.input_hint)
-        .map_err(|_| LlmeError::InvalidArgument("Input hint contains null byte".to_string()))?;
-    let c_out_hint = CString::new(req.output_hint)
-        .map_err(|_| LlmeError::InvalidArgument("Output hint contains null byte".to_string()))?;
-    let c_out_fmt = match req.output_format {
-        Some(f) if !f.is_empty() => Some(CString::new(f).map_err(|_| {
-            LlmeError::InvalidArgument("Output format contains null byte".to_string())
-        })?),
-        _ => None,
-    };
-
-    let mut trampoline = ProgressTrampoline {
-        cb: &mut on_progress,
-    };
-    let mut stats = sys::LlmeRemuxStats::default();
-    let mut err_buf = [0 as c_char; 512];
-    let cancel_ptr = cancel.map_or(std::ptr::null(), CancelToken::as_ptr);
-
-    // SAFETY: All pointers remain valid for the synchronous FFI call duration.
-    let rc = unsafe {
-        sys::llme_remux_fd(
-            req.input_fd,
-            c_in_hint.as_ptr(),
-            req.output_fd,
-            c_out_fmt.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-            c_out_hint.as_ptr(),
-            req.keep_indices.as_ptr(),
-            req.keep_indices.len() as i32,
-            cancel_ptr,
-            Some(progress_callback),
-            (&mut trampoline as *mut ProgressTrampoline<'_>).cast::<c_void>(),
-            &mut stats,
-            err_buf.as_mut_ptr(),
-            err_buf.len(),
-        )
-    };
-
-    if rc != sys::LLME_OK {
-        return Err(map_rc(rc, c_buf_to_string(&err_buf)));
-    }
-    Ok(RemuxStats {
-        bytes_written: stats.bytes_written,
-        packets_copied: stats.packets_copied,
-    })
+    remux_range_fd(req, 0, 0, cancel, on_progress)
 }
 
 #[cfg(unix)]
@@ -283,6 +291,7 @@ where
         output_format,
         output_hint: out_hint,
         keep_indices,
+        track_overrides: &[],
     };
 
     let res = remux_fd(&req, cancel, on_progress);
@@ -297,6 +306,7 @@ pub struct MuxRequest<'a> {
     pub primary_fd: i32,
     pub primary_hint: &'a str,
     pub keep_indices: &'a [i32],
+    pub primary_overrides: &'a [TrackMetaOverride],
     pub external_inputs: &'a [ExternalSourceMuxInput],
     pub output_fd: i32,
     pub output_format: Option<&'a str>,
@@ -441,12 +451,24 @@ where
     };
 
     // SAFETY: All owned CStrings, track specs, and input slices live until after llme_mux_fds returns.
+    let owned_prim_ov = build_c_meta_overrides(
+        req.primary_overrides,
+        req.output_format.or(Some(req.output_hint)),
+    )?;
+    let prim_ov_ptr = if owned_prim_ov.specs.is_empty() {
+        std::ptr::null()
+    } else {
+        owned_prim_ov.specs.as_ptr()
+    };
+
     let rc = unsafe {
         sys::llme_mux_fds(
             req.primary_fd,
             c_in_hint.as_ptr(),
             keep_ptr,
             req.keep_indices.len() as i32,
+            prim_ov_ptr,
+            owned_prim_ov.specs.len() as i32,
             ext_ptr,
             c_ext_inputs.len() as i32,
             req.output_fd,
@@ -547,6 +569,16 @@ where
     let cancel_ptr = cancel.map_or(std::ptr::null(), CancelToken::as_ptr);
 
     // SAFETY: All pointers remain valid for the synchronous FFI call duration.
+    let owned_ov = build_c_meta_overrides(
+        req.track_overrides,
+        req.output_format.or(Some(req.output_hint)),
+    )?;
+    let ov_ptr = if owned_ov.specs.is_empty() {
+        std::ptr::null()
+    } else {
+        owned_ov.specs.as_ptr()
+    };
+
     let rc = unsafe {
         sys::llme_remux_range_fd(
             req.input_fd,
@@ -558,6 +590,8 @@ where
             req.keep_indices.len() as i32,
             trim_start_us,
             trim_end_us,
+            ov_ptr,
+            owned_ov.specs.len() as i32,
             cancel_ptr,
             Some(progress_callback),
             (&mut trampoline as *mut ProgressTrampoline<'_>).cast::<c_void>(),

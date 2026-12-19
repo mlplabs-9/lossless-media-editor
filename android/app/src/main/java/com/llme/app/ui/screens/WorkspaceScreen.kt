@@ -44,6 +44,7 @@ import com.llme.app.LlmeNative
 import com.llme.app.R
 import com.llme.app.ui.ActiveMediaSession
 import com.llme.app.ui.ExternalTrackItem
+import com.llme.app.ui.PrimaryTrackMetadataEdit
 import com.llme.app.ui.components.formatShortDurUs
 import com.llme.bridge.FfiChapterInfo
 import com.llme.app.ui.components.formatHms
@@ -83,6 +84,8 @@ fun WorkspaceScreen(
     onToggleHideFolderPath: (Boolean) -> Unit,
     onToggleTrack: (Int) -> Unit,
     onExtractTrack: (FfiTrackInfo) -> Unit,
+    onEditPrimaryTrack: (FfiTrackInfo) -> Unit = {},
+    onResetAllPrimaryEdits: () -> Unit = {},
     onTrimStartSec: (Long) -> Unit = {},
     onTrimEndSec: (Long) -> Unit = {},
     onTrimCommitStartKf: () -> Unit = {},
@@ -189,7 +192,10 @@ fun WorkspaceScreen(
     val extCount = session.externalTracks.size
     val totalKept = keptPrimaryCount + extCount
     val allOriginalKept = selectableTracks.isNotEmpty() && keptPrimaryCount == selectableTracks.size
-    val allUnchanged = allOriginalKept && extCount == 0
+    val editedPrimaryCount = selectableTracks.count {
+        it.streamIndex in session.selectedTrackIndices && it.streamIndex in session.primaryTrackEdits
+    }
+    val allUnchanged = allOriginalKept && extCount == 0 && editedPrimaryCount == 0
 
     val sourceExt = remember(info) {
         info.fileName.substringAfterLast('.', "")
@@ -361,6 +367,50 @@ fun WorkspaceScreen(
                             ExternalTrackAddBar(onAddExternalTrack = onAddExternalTrack)
                         }
 
+                        if (editedPrimaryCount > 0) {
+                            item(key = "tm_meta_edited_strip") {
+                                val okBg = if (darkTheme) Color(0xFF0E2A1E) else Color(0xFFE9F8F0)
+                                val okFg = if (darkTheme) Color(0xFF6EE7B7) else Color(0xFF047857)
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = okBg,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.meta_strip_summary_fmt, editedPrimaryCount),
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            lineHeight = 17.sp,
+                                            color = okFg,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                        )
+                                        OutlinedButton(
+                                            onClick = onResetAllPrimaryEdits,
+                                            shape = CircleShape,
+                                            border = BorderStroke(1.dp, okFg.copy(alpha = 0.45f)),
+                                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.meta_reset_all_btn),
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = okFg,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if (allUnchanged && isSameAsSource) {
                             item(key = "no_change_warn") {
                                 val warnBg = if (darkTheme) CategoryColors.WarnDarkBg else CategoryColors.WarnLightBg
@@ -414,12 +464,15 @@ fun WorkspaceScreen(
                                         effExt = effExt,
                                         primaryDurationUs = info.durationUs,
                                         videoFps = videoFps,
+                                        isTablet = isTablet,
                                         tracks = groupPrimary,
                                         externalTracks = groupExternal,
                                         selectedIndices = session.selectedTrackIndices,
+                                        primaryTrackEdits = session.primaryTrackEdits,
                                         incompatiblePrimaryIndices = incompatiblePrimarySet,
                                         incompatibleExtPositions = incompatibleExtPosSet,
                                         onToggleTrack = onToggleTrack,
+                                        onEditPrimaryTrack = onEditPrimaryTrack,
                                         onExtractTrack = onExtractTrack,
                                         onEditExternalTrack = onEditExternalTrack,
                                         onRemoveExternalTrack = onRemoveExternalTrack
@@ -535,6 +588,12 @@ fun WorkspaceScreen(
                     R.string.ext_bar_summary_fmt,
                     totalKept,
                     extCount,
+                    effExt.uppercase()
+                )
+                editedPrimaryCount > 0 -> stringResource(
+                    R.string.meta_bar_summary_fmt,
+                    totalKept,
+                    editedPrimaryCount,
                     effExt.uppercase()
                 )
                 else -> "$keptPrimaryCount / ${selectableTracks.size} · ${effExt.uppercase()}"
@@ -1862,12 +1921,15 @@ private fun TrackGroupCard(
     effExt: String,
     primaryDurationUs: Long,
     videoFps: Double,
+    isTablet: Boolean,
     tracks: List<FfiTrackInfo>,
     externalTracks: List<Pair<Int, ExternalTrackItem>>,
     selectedIndices: Set<Int>,
+    primaryTrackEdits: Map<Int, PrimaryTrackMetadataEdit>,
     incompatiblePrimaryIndices: Set<Int>,
     incompatibleExtPositions: Set<Int>,
     onToggleTrack: (Int) -> Unit,
+    onEditPrimaryTrack: (FfiTrackInfo) -> Unit,
     onExtractTrack: (FfiTrackInfo) -> Unit,
     onEditExternalTrack: (String) -> Unit,
     onRemoveExternalTrack: (String) -> Unit
@@ -1903,10 +1965,18 @@ private fun TrackGroupCard(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                val okBg = if (darkTheme) Color(0xFF0E2A1E) else Color(0xFFE9F8F0)
+                val okFg = if (darkTheme) Color(0xFF6EE7B7) else Color(0xFF047857)
                 tracks.forEachIndexed { idx, track ->
                     val kept = track.streamIndex in selectedIndices
                     val isIncompat = kept && track.streamIndex in incompatiblePrimaryIndices
-                    val displayTitle = track.title.ifBlank {
+                    val metaEdit = primaryTrackEdits[track.streamIndex]
+                    val isEdited = metaEdit != null
+                    val effTitle = metaEdit?.title ?: track.title
+                    val effLang = (metaEdit?.language ?: track.language).trim().lowercase()
+                    val effDefault = metaEdit?.isDefault ?: track.isDefault
+                    val effForced = metaEdit?.isForced ?: track.isForced
+                    val displayTitle = effTitle.ifBlank {
                         when (track.kind) {
                             FfiTrackKind.VIDEO -> "Video #${track.streamIndex}"
                             FfiTrackKind.AUDIO -> "Audio #${track.streamIndex}"
@@ -1969,12 +2039,19 @@ private fun TrackGroupCard(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                TrackMiniTag(track.codecName.uppercase())
-                                if (track.language.isNotBlank() && !track.language.equals("und", ignoreCase = true)) {
-                                    TrackMiniTag(track.language.uppercase())
+                                if (isEdited) {
+                                    StatusBadgePill(
+                                        text = stringResource(R.string.meta_edited_tag),
+                                        bg = okBg,
+                                        fg = okFg
+                                    )
                                 }
-                                if (track.isDefault) TrackMiniTag("Default")
-                                if (track.isForced) TrackMiniTag("Forced")
+                                TrackMiniTag(track.codecName.uppercase())
+                                if (effLang.isNotBlank() && effLang != "und") {
+                                    TrackMiniTag(effLang)
+                                }
+                                if (effDefault) TrackMiniTag("Default")
+                                if (effForced) TrackMiniTag("Forced")
                                 if (track.kind == FfiTrackKind.SUBTITLE) {
                                     TrackMiniTag(if (track.isBitmapSubtitle) "IMAGE" else "TEXT")
                                 }
@@ -1997,19 +2074,74 @@ private fun TrackGroupCard(
                             }
                         }
 
-                        OutlinedButton(
-                            onClick = { onExtractTrack(track) },
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.extract_track),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1
-                            )
+                        if (isTablet) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onEditPrimaryTrack(track) },
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.meta_edit_btn),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onExtractTrack(track) },
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.extract_track),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onEditPrimaryTrack(track) },
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.meta_edit_btn),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onExtractTrack(track) },
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.extract_track),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -2071,7 +2203,7 @@ private fun TrackGroupCard(
                                 ExternalSolidBadge()
                                 TrackMiniTag(ext.trackInfo.codecName.uppercase())
                                 if (ext.language.isNotBlank() && !ext.language.equals("und", ignoreCase = true)) {
-                                    TrackMiniTag(ext.language.uppercase())
+                                    TrackMiniTag(ext.language.lowercase())
                                 }
                                 if (ext.isDefault) TrackMiniTag("Default")
                                 if (ext.isForced) TrackMiniTag("Forced")

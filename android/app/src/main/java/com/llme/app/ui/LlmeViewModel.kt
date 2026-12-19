@@ -1,6 +1,7 @@
 package com.llme.app.ui
 import com.llme.bridge.FfiMergeCompatibility
 import com.llme.app.service.MergeClipJobInput
+import com.llme.app.service.PrimaryTrackMetaJobOverride
 import android.provider.OpenableColumns
 import android.content.Intent
 import kotlin.math.abs
@@ -211,10 +212,18 @@ data class MergeSessionState(
     val isAddingClips: Boolean = false
 )
 
+data class PrimaryTrackMetadataEdit(
+    val title: String,
+    val language: String,
+    val isDefault: Boolean,
+    val isForced: Boolean
+)
+
 data class ActiveMediaSession(
     val uri: Uri,
     val info: FfiMediaInfo,
     val selectedTrackIndices: Set<Int>,
+    val primaryTrackEdits: Map<Int, PrimaryTrackMetadataEdit> = emptyMap(),
     val externalTracks: List<ExternalTrackItem> = emptyList(),
     val targetContainer: String? = null,
     val trim: TrimSessionState = TrimSessionState.forDurationUs(info.durationUs)
@@ -233,6 +242,7 @@ data class SaveSheetState(
     val mergeClipCount: Int = 0,
     val mergeDurationUs: Long = 0L,
     val mergeAutoChapters: Boolean = false,
+    val primaryMetaEditedCount: Int = 0,
     val keepIndices: List<Int>,
     val basePlan: FfiOutputPlan,
     val editableBaseName: String,
@@ -285,6 +295,7 @@ data class UiState(
     val activeSession: ActiveMediaSession? = null,
     val pendingExternalImport: PendingExternalImport? = null,
     val editingExternalTrack: ExternalTrackItem? = null,
+    val editingPrimaryTrack: FfiTrackInfo? = null,
     val mergeState: MergeSessionState = MergeSessionState(),
     val saveSheet: SaveSheetState? = null
 )
@@ -1012,6 +1023,67 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrNull()
     }
 
+    fun openEditPrimaryTrack(track: FfiTrackInfo) {
+        _uiState.update { it.copy(editingPrimaryTrack = track) }
+    }
+
+    fun dismissEditPrimaryTrack() {
+        _uiState.update { it.copy(editingPrimaryTrack = null) }
+    }
+
+    fun applyEditPrimaryTrack(
+        streamIndex: Int,
+        title: String,
+        language: String,
+        isDefault: Boolean,
+        isForced: Boolean
+    ) {
+        _uiState.update { state ->
+            val session = state.activeSession ?: return@update state
+            val orig = session.info.tracks.firstOrNull { it.streamIndex == streamIndex }
+                ?: return@update state.copy(editingPrimaryTrack = null)
+            val cleanTitle = title.trim()
+            val cleanLang = language.trim().lowercase().ifBlank { "und" }
+            val origTitle = orig.title.trim()
+            val origLang = orig.language.trim().lowercase().ifBlank { "und" }
+            val nextEdits = session.primaryTrackEdits.toMutableMap()
+            if (cleanTitle == origTitle &&
+                cleanLang == origLang &&
+                isDefault == orig.isDefault &&
+                isForced == orig.isForced
+            ) {
+                nextEdits.remove(streamIndex)
+            } else {
+                nextEdits[streamIndex] = PrimaryTrackMetadataEdit(
+                    title = cleanTitle,
+                    language = cleanLang,
+                    isDefault = isDefault,
+                    isForced = isForced
+                )
+            }
+            state.copy(
+                activeSession = session.copy(primaryTrackEdits = nextEdits),
+                editingPrimaryTrack = null
+            )
+        }
+    }
+
+    fun resetPrimaryTrackEdit(streamIndex: Int) {
+        _uiState.update { state ->
+            val session = state.activeSession ?: return@update state
+            val nextEdits = session.primaryTrackEdits.toMutableMap()
+            nextEdits.remove(streamIndex)
+            state.copy(activeSession = session.copy(primaryTrackEdits = nextEdits))
+        }
+    }
+
+    fun resetAllPrimaryTrackEdits() {
+        _uiState.update { state ->
+            val session = state.activeSession ?: return@update state
+            state.copy(activeSession = session.copy(primaryTrackEdits = emptyMap()))
+        }
+    }
+
     fun openRemuxSaveDialog() {
         val session = _uiState.value.activeSession ?: return
         val ordered = session.info.tracks
@@ -1069,7 +1141,8 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             externalSyncedCount = extSynced,
             trimStartUs = if (trimSummary.isTrimmed) trimSummary.effStartUs else 0L,
             trimEndUs = if (trimSummary.isTrimmed) (trimSummary.effEndUs ?: 0L) else 0L,
-            trimLabel = trimLabel
+            trimLabel = trimLabel,
+            primaryMetaEditedCount = ordered.count { it in session.primaryTrackEdits }
         )
     }
 
@@ -1100,7 +1173,8 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
         isMergeJob: Boolean = false,
         mergeClipCount: Int = 0,
         mergeDurationUs: Long = 0L,
-        mergeAutoChapters: Boolean = false
+        mergeAutoChapters: Boolean = false,
+        primaryMetaEditedCount: Int = 0
     ) {
         viewModelScope.launch {
             val mediaRoot = activeMediaRootUri()
@@ -1138,6 +1212,7 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                         mergeClipCount = mergeClipCount,
                         mergeDurationUs = mergeDurationUs,
                         mergeAutoChapters = mergeAutoChapters,
+                        primaryMetaEditedCount = primaryMetaEditedCount,
                         keepIndices = keepIndices,
                         basePlan = plan,
                         editableBaseName = plan.baseName,
@@ -1480,6 +1555,21 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
 
+        val primaryMetaJobOverrides = if (sheet.isSingleExtract || session.primaryTrackEdits.isEmpty()) {
+            emptyList()
+        } else {
+            sheet.keepIndices.mapNotNull { idx ->
+                val ed = session.primaryTrackEdits[idx] ?: return@mapNotNull null
+                PrimaryTrackMetaJobOverride(
+                    streamIndex = idx,
+                    title = ed.title,
+                    language = ed.language,
+                    setDefault = ed.isDefault,
+                    setForced = ed.isForced
+                )
+            }
+        }
+
         val config = ProcessingJobConfig(
             inputUri = session.uri,
             inputFileName = session.info.fileName,
@@ -1487,6 +1577,7 @@ class LlmeViewModel(application: Application) : AndroidViewModel(application) {
             estimatedOutputBytes = sheet.estimatedBytes,
             keepIndices = sheet.keepIndices,
             externalInputs = externalJobInputs,
+            primaryMetaOverrides = primaryMetaJobOverrides,
             trimStartUs = if (sheet.isSingleExtract) 0L else sheet.trimStartUs,
             trimEndUs = if (sheet.isSingleExtract) 0L else sheet.trimEndUs,
             muxerFormat = sheet.muxerFormat,

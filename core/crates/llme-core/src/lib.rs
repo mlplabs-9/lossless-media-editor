@@ -3,6 +3,7 @@ pub mod error;
 pub mod format;
 pub mod model;
 pub mod naming;
+pub use naming::{container_requires_iso_639_2, normalize_language_for_container};
 
 pub use engine::{merge_fds, MergeRequest};
 
@@ -18,7 +19,7 @@ pub use model::{
     CancelToken, ChapterInfo, ContainerCompatStatus, ContainerOption, DuplicatePlan,
     ExternalSourceMuxInput, ExternalTrackMuxSpec, KeyframePair, MediaInfo, MergeClipCheck,
     MergeClipInput, MergeCompatibility, OutputFolder, OutputPlan, ProgressUpdate,
-    RemuxCompatibility, RemuxStats, TrackInfo, TrackKind,
+    RemuxCompatibility, RemuxStats, TrackInfo, TrackKind, TrackMetaOverride,
 };
 pub use naming::{
     evaluate_merge_compatibility, evaluate_mux_compatibility, evaluate_remux_compatibility,
@@ -102,6 +103,7 @@ mod tests {
             output_format: Some("matroska"),
             output_hint: "b.mkv",
             keep_indices: &[],
+            track_overrides: &[],
         };
         assert!(matches!(
             remux_fd(&req, None, |_| {}),
@@ -120,6 +122,7 @@ mod tests {
             output_format: Some("matroska"),
             output_hint: "b.mkv",
             keep_indices: &[0],
+            track_overrides: &[],
         };
         assert_eq!(
             remux_fd(&req, Some(&token), |_| {}),

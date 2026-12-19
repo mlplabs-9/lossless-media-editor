@@ -553,6 +553,7 @@ fn external_muxin_audio_sub_delay_fps_clamp_and_video_import() {
         output_fd: f_out.as_raw_fd(),
         output_format: Some("matroska"),
         output_hint: "muxed_out.mkv",
+        primary_overrides: &[],
     };
 
     let mut last_pct = -1.0f64;
@@ -700,6 +701,7 @@ fn lossless_trim_keyframes_chapters_and_audio_exact() {
             output_format: Some("matroska"),
             output_hint: "trimmed.mkv",
             keep_indices: &[0, 1],
+            track_overrides: &[],
         };
         let mut last_pct = -1.0f64;
         let stats = remux_range_fd(&req, 2_000_000, 4_500_000, None, |u| {
@@ -732,6 +734,7 @@ fn lossless_trim_keyframes_chapters_and_audio_exact() {
             output_format: Some("matroska"),
             output_hint: "trimmed_next_kf.mkv",
             keep_indices: &[0, 1],
+            track_overrides: &[],
         };
         remux_range_fd(&req, 4_000_000, 0, None, |_| {}).expect("Next KF trim succeeds");
     }
@@ -781,6 +784,7 @@ fn lossless_trim_keyframes_chapters_and_audio_exact() {
             output_format: Some("ipod"),
             output_hint: "audio_trimmed.m4a",
             keep_indices: &[0],
+            track_overrides: &[],
         };
         remux_range_fd(&req, 1_000_000, 4_000_000, None, |_| {}).expect("audio-only trim succeeds");
     }
@@ -965,6 +969,207 @@ fn lossless_merge_video_audio_chapters_and_mismatch_detection() {
         "expected ~4s merged audio, got {} us",
         ma_info.duration_us
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn primary_track_metadata_editing_mkv_and_mp4_normalization() {
+    use llme_core::{
+        normalize_language_for_container, remux_fd, RemuxRequest, TrackKind, TrackMetaOverride,
+    };
+    use std::os::fd::AsRawFd;
+
+    // 1. Unit check: lowercase + MP4 2-letter -> 3-letter auto normalization
+    assert_eq!(normalize_language_for_container("HIN", Some("mkv")), "hin");
+    assert_eq!(normalize_language_for_container("HI", Some("mkv")), "hi");
+    assert_eq!(normalize_language_for_container("hi", Some("mp4")), "hin");
+    assert_eq!(normalize_language_for_container("mr", Some("mov")), "mar");
+
+    let dir = temp_test_dir("primary_meta_e2e");
+    let src_mkv = dir.join("source.mkv");
+    let sub_srt = dir.join("eng.srt");
+    fs::write(&sub_srt, "1\n00:00:00,200 --> 00:00:01,500\nHello world\n").unwrap();
+
+    // Create MKV with 1 video + 2 audio + 1 subtitle
+    let st = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=24:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=660:sample_rate=48000:duration=2",
+            "-i",
+            sub_srt.to_str().unwrap(),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-map",
+            "3:s",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            "-c:s",
+            "subrip",
+            "-metadata:s:a:0",
+            "title=Original English",
+            "-metadata:s:a:0",
+            "language=eng",
+            "-metadata:s:a:1",
+            "title=Track Two",
+            "-metadata:s:a:1",
+            "language=und",
+            "-disposition:a:0",
+            "default",
+            "-disposition:a:1",
+            "0",
+            "-disposition:s:0",
+            "0",
+            src_mkv.to_str().unwrap(),
+        ])
+        .status()
+        .expect("ffmpeg must be installed");
+    assert!(st.success());
+
+    let src_info = inspect_path(&src_mkv).unwrap();
+    let keep: Vec<i32> = src_info.tracks.iter().map(|t| t.stream_index).collect();
+    let a0 = src_info
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio)
+        .unwrap()
+        .stream_index;
+    let a1 = src_info
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Audio)
+        .nth(1)
+        .unwrap()
+        .stream_index;
+    let s0 = src_info
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Subtitle)
+        .unwrap()
+        .stream_index;
+
+    // 2. MKV lossless metadata edit: clear a0 title + turn off Default; set a1 Hindi + Default ON; set s0 Forced ON
+    let out_mkv = dir.join("edited.mkv");
+    {
+        let in_f = fs::File::open(&src_mkv).unwrap();
+        let out_f = fs::File::create(&out_mkv).unwrap();
+        let overrides = vec![
+            TrackMetaOverride {
+                stream_index: a0,
+                title: Some(String::new()), // clear title
+                language: Some("eng".to_string()),
+                set_default: Some(false),
+                set_forced: Some(false),
+            },
+            TrackMetaOverride {
+                stream_index: a1,
+                title: Some("Hindi Studio".to_string()),
+                language: Some("hin".to_string()),
+                set_default: Some(true),
+                set_forced: Some(false),
+            },
+            TrackMetaOverride {
+                stream_index: s0,
+                title: Some("Hindi Forced".to_string()),
+                language: Some("hin".to_string()),
+                set_default: Some(false),
+                set_forced: Some(true),
+            },
+        ];
+        let req = RemuxRequest {
+            input_fd: in_f.as_raw_fd(),
+            input_hint: "source.mkv",
+            output_fd: out_f.as_raw_fd(),
+            output_format: Some("matroska"),
+            output_hint: "edited.mkv",
+            keep_indices: &keep,
+            track_overrides: &overrides,
+        };
+        remux_fd(&req, None, |_| {}).expect("mkv metadata remux succeeds");
+    }
+
+    let ed_mkv = inspect_path(&out_mkv).unwrap();
+    let ed_audios: Vec<_> = ed_mkv
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Audio)
+        .collect();
+    let ed_sub = ed_mkv
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Subtitle)
+        .unwrap();
+
+    assert_eq!(ed_audios[0].title, "");
+    assert_eq!(ed_audios[0].language, "eng");
+    assert!(!ed_audios[0].is_default);
+
+    assert_eq!(ed_audios[1].title, "Hindi Studio");
+    assert_eq!(ed_audios[1].language, "hin");
+    assert!(ed_audios[1].is_default);
+
+    assert_eq!(ed_sub.title, "Hindi Forced");
+    assert_eq!(ed_sub.language, "hin");
+    assert!(!ed_sub.is_default);
+    assert!(ed_sub.is_forced);
+
+    // 3. MP4 remux with 2-letter "hi" auto-normalized to 3-letter "hin"
+    let v0 = src_info
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Video)
+        .unwrap()
+        .stream_index;
+    let out_mp4 = dir.join("edited.mp4");
+    {
+        let in_f = fs::File::open(&src_mkv).unwrap();
+        let out_f = fs::File::create(&out_mp4).unwrap();
+        let overrides = vec![TrackMetaOverride {
+            stream_index: a1,
+            title: Some("Hindi Dub".to_string()),
+            language: Some("hi".to_string()),
+            set_default: Some(true),
+            set_forced: None,
+        }];
+        let req = RemuxRequest {
+            input_fd: in_f.as_raw_fd(),
+            input_hint: "source.mkv",
+            output_fd: out_f.as_raw_fd(),
+            output_format: Some("mp4"),
+            output_hint: "edited.mp4",
+            keep_indices: &[v0, a1],
+            track_overrides: &overrides,
+        };
+        remux_fd(&req, None, |_| {}).expect("mp4 metadata remux succeeds");
+    }
+    let ed_mp4 = inspect_path(&out_mp4).unwrap();
+    let mp4_audio = ed_mp4
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio)
+        .unwrap();
+    assert_eq!(mp4_audio.language, "hin");
 
     let _ = fs::remove_dir_all(&dir);
 }

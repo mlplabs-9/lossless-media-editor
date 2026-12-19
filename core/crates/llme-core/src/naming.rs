@@ -784,3 +784,93 @@ pub fn evaluate_merge_compatibility(
         clip_checks,
     }
 }
+
+const ISO_639_1_TO_2: &[(&str, &str)] = &[
+    ("hi", "hin"),
+    ("en", "eng"),
+    ("ta", "tam"),
+    ("te", "tel"),
+    ("ja", "jpn"),
+    ("mr", "mar"),
+    ("gu", "guj"),
+    ("pa", "pan"),
+    ("bn", "ben"),
+    ("kn", "kan"),
+    ("ml", "mal"),
+    ("ur", "urd"),
+    ("or", "ori"),
+    ("as", "asm"),
+    ("sa", "san"),
+    ("ks", "kas"),
+    ("sd", "snd"),
+    ("ne", "nep"),
+    ("ko", "kor"),
+    ("zh", "zho"),
+    ("es", "spa"),
+    ("fr", "fra"),
+    ("de", "deu"),
+    ("it", "ita"),
+    ("pt", "por"),
+    ("ru", "rus"),
+    ("ar", "ara"),
+    ("tr", "tur"),
+    ("fa", "fas"),
+    ("th", "tha"),
+    ("vi", "vie"),
+    ("id", "ind"),
+    ("ms", "msa"),
+    ("nl", "nld"),
+    ("pl", "pol"),
+    ("uk", "ukr"),
+    ("sv", "swe"),
+    ("no", "nor"),
+    ("da", "dan"),
+    ("fi", "fin"),
+    ("cs", "ces"),
+    ("hu", "hun"),
+    ("ro", "ron"),
+    ("el", "ell"),
+    ("he", "heb"),
+    ("bg", "bul"),
+    ("hr", "hrv"),
+    ("sr", "srp"),
+    ("sk", "slk"),
+    ("si", "sin"),
+    ("my", "mya"),
+    ("km", "khm"),
+    ("sw", "swa"),
+    ("af", "afr"),
+    ("ca", "cat"),
+    ("la", "lat"),
+];
+
+pub fn container_requires_iso_639_2(container_or_hint: Option<&str>) -> bool {
+    let raw = match container_or_hint {
+        Some(s) if !s.trim().is_empty() => s.trim().to_ascii_lowercase(),
+        _ => return false,
+    };
+    let ext = raw.rsplit('.').next().unwrap_or(raw.as_str());
+    matches!(ext, "mp4" | "mov" | "m4a" | "m4v" | "ipod" | "3gp" | "3g2")
+}
+
+pub fn normalize_language_for_container(lang: &str, container_or_hint: Option<&str>) -> String {
+    let clean: String = lang
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_lowercase())
+        .take(3)
+        .collect();
+    if clean.is_empty() {
+        return String::new();
+    }
+    if container_requires_iso_639_2(container_or_hint) && clean.len() == 2 {
+        for &(c2, c3) in ISO_639_1_TO_2 {
+            if c2 == clean {
+                return c3.to_string();
+            }
+        }
+        return "und".to_string();
+    }
+    clean
+}

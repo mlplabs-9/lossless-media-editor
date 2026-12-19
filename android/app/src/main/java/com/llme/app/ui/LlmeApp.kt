@@ -45,6 +45,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import com.llme.app.ui.components.ExternalTrackImportDialog
 import com.llme.app.ui.components.ExternalTrackSyncDialog
+import com.llme.app.ui.components.PrimaryTrackMetadataDialog
 import com.llme.bridge.FfiTrackKind
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -458,6 +459,34 @@ fun LlmeApp(viewModel: LlmeViewModel) {
                         )
                     },
                     onDismiss = viewModel::dismissEditExternalTrack
+                )
+            }
+
+            ui.editingPrimaryTrack?.let { primTrack ->
+                val session = ui.activeSession
+                val effContainer = remember(session) {
+                    viewModel.evaluateRemuxCompatibility()?.effectiveContainer
+                        ?: session?.targetContainer
+                        ?: session?.info?.fileName?.substringAfterLast('.', "")
+                            ?.lowercase()
+                            ?.ifBlank { "mkv" }
+                        ?: "mkv"
+                }
+                PrimaryTrackMetadataDialog(
+                    track = primTrack,
+                    currentEdit = session?.primaryTrackEdits?.get(primTrack.streamIndex),
+                    effectiveContainer = effContainer,
+                    onApply = { title, lang, def, forced ->
+                        viewModel.applyEditPrimaryTrack(
+                            streamIndex = primTrack.streamIndex,
+                            title = title,
+                            language = lang,
+                            isDefault = def,
+                            isForced = forced
+                        )
+                    },
+                    onReset = { viewModel.resetPrimaryTrackEdit(primTrack.streamIndex) },
+                    onDismiss = viewModel::dismissEditPrimaryTrack
                 )
             }
 
@@ -962,6 +991,8 @@ private fun ScreenHost(
             onToggleHideFolderPath = viewModel::setHideFolderPath,
             onToggleTrack = viewModel::toggleTrackSelection,
             onExtractTrack = viewModel::openExtractSaveDialog,
+            onEditPrimaryTrack = viewModel::openEditPrimaryTrack,
+            onResetAllPrimaryEdits = viewModel::resetAllPrimaryTrackEdits,
             onTrimStartSec = viewModel::updateTrimStartSec,
             onTrimEndSec = viewModel::updateTrimEndSec,
             onTrimCommitStartKf = viewModel::commitTrimStartKfNow,

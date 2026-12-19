@@ -185,6 +185,27 @@ int32_t llme_remux_range_fd(
     size_t err_buf_len
 );
 
+typedef struct {
+    int32_t fd;
+    const char *filename_hint;
+    const char *chapter_title;
+} LlmeMergeInputSpec;
+
+int32_t llme_merge_fds(
+    const LlmeMergeInputSpec *inputs,
+    int32_t input_count,
+    int32_t output_fd,
+    const char *output_format,
+    const char *output_hint,
+    int32_t create_chapters,
+    const volatile int32_t *cancel_flag,
+    LlmeProgressFn progress_cb,
+    void *user_data,
+    LlmeRemuxStats *out_stats,
+    char *err_buf,
+    size_t err_buf_len
+);
+
 const char *llme_ffmpeg_version(void);
 
 #ifdef __cplusplus

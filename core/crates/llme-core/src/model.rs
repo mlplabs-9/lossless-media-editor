@@ -202,3 +202,28 @@ pub struct ExternalSourceMuxInput {
     pub input_hint: String,
     pub tracks: Vec<ExternalTrackMuxSpec>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeClipInput {
+    pub input_fd: i32,
+    pub input_hint: String,
+    pub chapter_title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeClipCheck {
+    pub clip_index: i32,
+    pub is_compatible: bool,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeCompatibility {
+    pub is_ready: bool,
+    pub effective_container: String,
+    pub has_video: bool,
+    pub total_duration_us: i64,
+    pub total_size_bytes: i64,
+    pub incompatible_count: i32,
+    pub clip_checks: Vec<MergeClipCheck>,
+}

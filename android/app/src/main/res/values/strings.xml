@@ -201,4 +201,40 @@
     <string name="trim_bar_summary_fmt">%1$s → %2$s · %3$s · %4$s</string>
     <string name="trim_save_btn">Trim &amp; Save</string>
     <string name="trim_save_badge_fmt">Lossless trim: %1$s</string>
+
+    <!-- Lossless Merge (v0.6.0) -->
+    <string name="nav_merge">Merge</string>
+    <string name="merge_home_title">Lossless Merge (Join Clips)</string>
+    <string name="merge_home_desc">Combine 2 or more matching video or audio parts into one file with zero re-encoding.</string>
+    <string name="merge_home_cta">Open Merge</string>
+    <string name="merge_hero_title">Lossless Merge Queue</string>
+    <string name="merge_hero_sub">Add matching clips in order — instant stream copy with automatic compatibility check.</string>
+    <string name="merge_add_clips_btn">Add Clips</string>
+    <string name="merge_clear_btn">Clear</string>
+    <string name="merge_stat_clips">Clips</string>
+    <string name="merge_stat_dur">Total duration</string>
+    <string name="merge_stat_out">Est. output</string>
+    <string name="merge_empty_title">No clips added yet</string>
+    <string name="merge_empty_sub">Pick 2 or more recordings from the same camera, movie parts, or podcast segments to join them losslessly.</string>
+    <string name="merge_need_two">Add at least 2 clips to start a lossless merge.</string>
+    <string name="merge_all_match_fmt">✓ All %1$d clips match stream parameters — ready for instant lossless merge.</string>
+    <string name="merge_mismatch_banner_fmt">⚠ %1$d clip(s) do not match Base (#1). Lossless merge requires identical codec, resolution, FPS &amp; audio rate.</string>
+    <string name="merge_drop_mismatch_btn">Remove incompatible</string>
+    <string name="merge_base_tag">Base (#1)</string>
+    <string name="merge_match_tag">✓ Match</string>
+    <string name="merge_mismatch_tag">⚠ Mismatch</string>
+    <string name="merge_options_title">Output &amp; Chapters</string>
+    <string name="merge_container_label">Output container</string>
+    <string name="merge_auto_container_fmt">Auto (%1$s)</string>
+    <string name="merge_universal_mkv">MKV (Universal)</string>
+    <string name="merge_universal_mka">MKA (Universal Audio)</string>
+    <string name="merge_auto_chapters_title">Auto-create chapter at each clip boundary</string>
+    <string name="merge_auto_chapters_sub">Marks every joined part as a playable chapter in MKV/MP4.</string>
+    <string name="merge_bar_need_two">Add at least 2 clips to merge</string>
+    <string name="merge_bar_blocked_fmt">%1$d incompatible clip(s) blocking merge</string>
+    <string name="merge_bar_summary_fmt">%1$d clips · %2$s · %3$s</string>
+    <string name="merge_save_btn">Merge &amp; Save</string>
+    <string name="merge_save_badge_fmt">Lossless merge: %1$d clips (%2$s)</string>
+    <string name="merge_save_badge_ch_fmt">Lossless merge: %1$d clips (%2$s) · Auto chapters</string>
+    <string name="merge_probe_failed_fmt">Could not inspect %1$d file(s): unsupported or unreadable media.</string>
 </resources>

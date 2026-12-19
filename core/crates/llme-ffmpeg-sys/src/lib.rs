@@ -121,6 +121,14 @@ pub struct LlmeExternalInputSpec {
     pub track_count: i32,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct LlmeMergeInputSpec {
+    pub fd: i32,
+    pub filename_hint: *const c_char,
+    pub chapter_title: *const c_char,
+}
+
 extern "C" {
     pub fn llme_probe_fd(
         input_fd: i32,
@@ -186,6 +194,21 @@ extern "C" {
         keep_count: i32,
         trim_start_us: i64,
         trim_end_us: i64,
+        cancel_flag: *const i32,
+        progress_cb: LlmeProgressFn,
+        user_data: *mut c_void,
+        out_stats: *mut LlmeRemuxStats,
+        err_buf: *mut c_char,
+        err_buf_len: size_t,
+    ) -> i32;
+
+    pub fn llme_merge_fds(
+        inputs: *const LlmeMergeInputSpec,
+        input_count: i32,
+        output_fd: i32,
+        output_format: *const c_char,
+        output_hint: *const c_char,
+        create_chapters: i32,
         cancel_flag: *const i32,
         progress_cb: LlmeProgressFn,
         user_data: *mut c_void,

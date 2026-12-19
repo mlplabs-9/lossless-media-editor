@@ -62,6 +62,8 @@ import com.llme.app.service.ProcessingCoordinator
 import com.llme.app.storage.StorageManager
 import com.llme.app.ui.components.SaveAndProgressOverlay
 import com.llme.app.ui.screens.HomeScreen
+import com.llme.app.ui.screens.MergeScreen
+import androidx.compose.material.icons.rounded.Layers
 import com.llme.app.ui.screens.SettingsScreen
 import com.llme.app.ui.screens.WorkspaceScreen
 import com.llme.app.ui.theme.LlmeTheme
@@ -240,6 +242,15 @@ fun LlmeApp(viewModel: LlmeViewModel) {
                                     selected = ui.currentTab == AppTab.WORKSPACE,
                                     onClick = {
                                         viewModel.selectTab(AppTab.WORKSPACE)
+                                        scope.launch { drawerState.close() }
+                                    }
+                                )
+                                DrawerNavRow(
+                                    icon = Icons.Rounded.Layers,
+                                    label = stringResource(R.string.nav_merge),
+                                    selected = ui.currentTab == AppTab.MERGE,
+                                    onClick = {
+                                        viewModel.selectTab(AppTab.MERGE)
                                         scope.launch { drawerState.close() }
                                     }
                                 )
@@ -630,6 +641,11 @@ private fun MinimalTopHeader(
                     onClick = { onSelectTab(AppTab.WORKSPACE) }
                 )
                 HeaderNavPill(
+                    label = stringResource(R.string.nav_merge),
+                    selected = currentTab == AppTab.MERGE,
+                    onClick = { onSelectTab(AppTab.MERGE) }
+                )
+                HeaderNavPill(
                     label = stringResource(R.string.nav_settings),
                     selected = currentTab == AppTab.SETTINGS,
                     onClick = { onSelectTab(AppTab.SETTINGS) }
@@ -827,6 +843,12 @@ private fun MinimalBottomNav(
                 onClick = { onSelectTab(AppTab.WORKSPACE) }
             )
             BottomNavButton(
+                icon = Icons.Rounded.Layers,
+                label = stringResource(R.string.nav_merge),
+                selected = currentTab == AppTab.MERGE,
+                onClick = { onSelectTab(AppTab.MERGE) }
+            )
+            BottomNavButton(
                 icon = Icons.Rounded.Settings,
                 label = stringResource(R.string.nav_settings),
                 selected = currentTab == AppTab.SETTINGS,
@@ -913,7 +935,8 @@ private fun ScreenHost(
             onPickUri = { uri -> viewModel.openMediaUri(uri, switchToWorkspace = true) },
             onClickRecent = viewModel::openRecentEntry,
             onRemoveMissingRecent = viewModel::removeRecentEntry,
-            onDismissBanner = viewModel::clearBanner
+            onDismissBanner = viewModel::clearBanner,
+            onOpenMerge = { viewModel.selectTab(AppTab.MERGE) }
         )
         AppTab.WORKSPACE -> {
             val cachedPreviewPlan = remember(ui.activeSession) { viewModel.previewRemuxOutputPlan() }
@@ -949,6 +972,27 @@ private fun ScreenHost(
             onTrimReset = viewModel::resetTrimRange,
             onSaveRemux = viewModel::openRemuxSaveDialog,
             onGoHome = { viewModel.selectTab(AppTab.HOME) }
+            )
+        }
+        AppTab.MERGE -> {
+            val cachedMergeCompat = remember(ui.mergeState.clips, ui.mergeState.targetContainer) {
+                viewModel.evaluateMergeCompatibility()
+            }
+            MergeScreen(
+                isTablet = isTablet,
+                darkTheme = darkTheme,
+                mergeState = ui.mergeState,
+                compat = cachedMergeCompat,
+                bannerMessage = ui.bannerMessage,
+                onDismissBanner = viewModel::clearBanner,
+                onAddClips = viewModel::addMergeClipUris,
+                onMoveClip = viewModel::moveMergeClip,
+                onRemoveClip = viewModel::removeMergeClip,
+                onRemoveIncompatible = viewModel::removeIncompatibleMergeClips,
+                onClearAll = viewModel::clearMergeClips,
+                onSelectContainer = viewModel::setMergeTargetContainer,
+                onToggleAutoChapters = viewModel::toggleMergeAutoChapters,
+                onOpenSave = viewModel::openMergeSaveDialog
             )
         }
         AppTab.SETTINGS -> {

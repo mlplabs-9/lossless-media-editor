@@ -22,6 +22,11 @@ import com.llme.bridge.llmePlanMuxOutputWithTarget
 import com.llme.bridge.llmePlanRemuxOutput
 import com.llme.bridge.llmePlanRemuxOutputWithTarget
 import com.llme.bridge.llmeRemuxFd
+import com.llme.bridge.llmePlanMergeOutput
+import com.llme.bridge.llmeMergeFds
+import com.llme.bridge.llmeEvaluateMergeCompatibility
+import com.llme.bridge.FfiMergeRequest
+import com.llme.bridge.FfiMergeCompatibility
 import com.llme.bridge.llmeRemuxRangeFd
 import com.llme.bridge.llmeFindKeyframesFd
 import com.llme.bridge.FfiKeyframePair
@@ -187,6 +192,31 @@ object LlmeNative {
     fun sanitizeFilename(raw: String): String {
         ensureLoaded()
         return llmeSanitizeFilename(raw)
+    }
+
+    fun evaluateMergeCompatibility(
+        clips: List<FfiMediaInfo>,
+        targetContainer: String?
+    ): FfiMergeCompatibility {
+        ensureLoaded()
+        return llmeEvaluateMergeCompatibility(clips, targetContainer)
+    }
+
+    fun planMergeOutput(
+        base: FfiMediaInfo,
+        targetContainer: String?
+    ): FfiOutputPlan {
+        ensureLoaded()
+        return llmePlanMergeOutput(base, targetContainer)
+    }
+
+    fun mergeFds(
+        request: FfiMergeRequest,
+        cancel: LlmeCancelHandle?,
+        callback: LlmeProgressCallback?
+    ): FfiRemuxStats {
+        ensureLoaded()
+        return llmeMergeFds(request, cancel, callback)
     }
 
     fun createCancelHandle(): LlmeCancelHandle {

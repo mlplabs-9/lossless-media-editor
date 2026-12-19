@@ -28,6 +28,8 @@ import com.llme.bridge.FfiExternalInput
 import com.llme.bridge.FfiExternalTrackSpec
 import com.llme.bridge.FfiMuxRequest
 import com.llme.bridge.FfiRemuxRequest
+import com.llme.bridge.FfiMergeRequest
+import com.llme.bridge.FfiMergeClipInput
 import com.llme.bridge.LlmeCancelHandle
 import com.llme.bridge.LlmeProgressCallback
 import kotlinx.coroutines.CoroutineScope
@@ -56,6 +58,12 @@ data class ExternalSourceJobInput(
     val tracks: List<ExternalTrackJobSpec>
 )
 
+data class MergeClipJobInput(
+    val uri: Uri,
+    val fileName: String,
+    val chapterTitle: String? = null
+)
+
 data class ProcessingJobConfig(
     val inputUri: Uri,
     val inputFileName: String,
@@ -65,6 +73,8 @@ data class ProcessingJobConfig(
     val externalInputs: List<ExternalSourceJobInput> = emptyList(),
     val trimStartUs: Long = 0L,
     val trimEndUs: Long = 0L,
+    val mergeInputs: List<MergeClipJobInput> = emptyList(),
+    val mergeCreateChapters: Boolean = false,
     val muxerFormat: String,
     val extension: String,
     val baseName: String,
@@ -220,8 +230,12 @@ class LlmeProcessingService : Service() {
             )
 
             // 2. Open input FD (Zero-Cache) and allocate atomic output FD
-            val inPfd = contentResolver.openFileDescriptor(config.inputUri, "r")
-                ?: error("Unable to open source media file")
+            val inPfd = if (config.mergeInputs.size >= 2) {
+                null
+            } else {
+                contentResolver.openFileDescriptor(config.inputUri, "r")
+                    ?: error("Unable to open source media file")
+            }
             val mime = StorageManager.mimeForExtension(config.extension)
             prepared = StorageManager.prepareOutputFile(
                 context = this,
@@ -309,7 +323,36 @@ class LlmeProcessingService : Service() {
                 }
             }
 
-            val stats = inPfd.use { srcFd ->
+            val stats = if (config.mergeInputs.size >= 2) {
+                val openedMerge = mutableListOf<Pair<MergeClipJobInput, ParcelFileDescriptor>>()
+                try {
+                    for (clip in config.mergeInputs) {
+                        val pfd = contentResolver.openFileDescriptor(clip.uri, "r")
+                            ?: error("Unable to open clip: ${clip.fileName}")
+                        openedMerge.add(clip to pfd)
+                    }
+                    val req = FfiMergeRequest(
+                        inputs = openedMerge.map { (clip, pfd) ->
+                            FfiMergeClipInput(
+                                inputFd = pfd.fd,
+                                inputHint = clip.fileName,
+                                chapterTitle = clip.chapterTitle
+                            )
+                        },
+                        outputFd = outObj.pfd.fd,
+                        outputFormat = config.muxerFormat,
+                        outputHint = outObj.displayName,
+                        createChapters = config.mergeCreateChapters
+                    )
+                    LlmeNative.mergeFds(
+                        request = req,
+                        cancel = cancelHandle,
+                        callback = progressCallback
+                    )
+                } finally {
+                    openedMerge.forEach { (_, pfd) -> runCatching { pfd.close() } }
+                }
+            } else inPfd!!.use { srcFd ->
                 if (config.externalInputs.isEmpty() && (config.trimStartUs > 0L || config.trimEndUs > 0L)) {
                     LlmeNative.remuxRangeFd(
                         inputFd = srcFd.fd,

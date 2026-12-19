@@ -4,6 +4,8 @@ pub mod format;
 pub mod model;
 pub mod naming;
 
+pub use engine::{merge_fds, MergeRequest};
+
 pub use engine::{
     ffmpeg_version, find_keyframes_fd, inspect_fd, mux_fds, remux_fd, remux_range_fd, MuxRequest,
     RemuxRequest,
@@ -14,13 +16,15 @@ pub use error::LlmeError;
 pub use format::{format_bitrate, format_bytes, format_duration, format_mediainfo_report};
 pub use model::{
     CancelToken, ChapterInfo, ContainerCompatStatus, ContainerOption, DuplicatePlan,
-    ExternalSourceMuxInput, ExternalTrackMuxSpec, KeyframePair, MediaInfo, OutputFolder,
-    OutputPlan, ProgressUpdate, RemuxCompatibility, RemuxStats, TrackInfo, TrackKind,
+    ExternalSourceMuxInput, ExternalTrackMuxSpec, KeyframePair, MediaInfo, MergeClipCheck,
+    MergeClipInput, MergeCompatibility, OutputFolder, OutputPlan, ProgressUpdate,
+    RemuxCompatibility, RemuxStats, TrackInfo, TrackKind,
 };
 pub use naming::{
-    evaluate_mux_compatibility, evaluate_remux_compatibility, guess_language_from_filename,
-    is_track_compatible_with_container, plan_extract_output, plan_mux_output_with_target,
-    plan_remux_output, plan_remux_output_with_target, resolve_duplicate_name, sanitize_filename,
+    evaluate_merge_compatibility, evaluate_mux_compatibility, evaluate_remux_compatibility,
+    guess_language_from_filename, is_track_compatible_with_container, plan_extract_output,
+    plan_merge_output, plan_mux_output_with_target, plan_remux_output,
+    plan_remux_output_with_target, resolve_duplicate_name, sanitize_filename,
 };
 
 #[cfg(test)]

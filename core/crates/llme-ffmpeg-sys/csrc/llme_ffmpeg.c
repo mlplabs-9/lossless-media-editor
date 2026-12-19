@@ -1953,6 +1953,546 @@ int32_t llme_remux_fd(
     );
 }
 
+static void derive_chapter_title(const char *chapter_title, const char *filename_hint, int32_t index, char *dst, size_t dst_len) {
+    if (chapter_title && chapter_title[0] != '\0') {
+        copy_str(dst, dst_len, chapter_title);
+        return;
+    }
+    if (filename_hint && filename_hint[0] != '\0') {
+        const char *base = filename_hint;
+        for (const char *p = filename_hint; *p; p++) {
+            if (*p == '/' || *p == '\\') base = p + 1;
+        }
+        const char *dot = strrchr(base, '.');
+        size_t len = (dot && dot > base) ? (size_t)(dot - base) : strlen(base);
+        if (len > 0) {
+            if (len >= dst_len) len = dst_len - 1;
+            memcpy(dst, base, len);
+            dst[len] = '\0';
+            return;
+        }
+    }
+    snprintf(dst, dst_len, "Part %d", index + 1);
+}
+
+static int is_mergeable_stream(const AVStream *st) {
+    if (!st || !st->codecpar) return 0;
+    if (st->disposition & AV_DISPOSITION_ATTACHED_PIC) return 0;
+    enum AVMediaType t = st->codecpar->codec_type;
+    return (t == AVMEDIA_TYPE_VIDEO || t == AVMEDIA_TYPE_AUDIO || t == AVMEDIA_TYPE_SUBTITLE) ? 1 : 0;
+}
+
+int32_t llme_merge_fds(
+    const LlmeMergeInputSpec *inputs,
+    int32_t input_count,
+    int32_t output_fd,
+    const char *output_format,
+    const char *output_hint,
+    int32_t create_chapters,
+    const volatile int32_t *cancel_flag,
+    LlmeProgressFn progress_cb,
+    void *user_data,
+    LlmeRemuxStats *out_stats,
+    char *err_buf,
+    size_t err_buf_len
+) {
+    if (!inputs || input_count < 2 || output_fd < 0) {
+        copy_str(err_buf, err_buf_len, "At least 2 valid clips and an output file are required");
+        return LLME_ERR_INVALID_ARG;
+    }
+    for (int32_t i = 0; i < input_count; i++) {
+        if (inputs[i].fd < 0) {
+            copy_str(err_buf, err_buf_len, "Negative input file descriptor in merge list");
+            return LLME_ERR_INVALID_ARG;
+        }
+    }
+    if (cancel_flag && *cancel_flag) {
+        copy_str(err_buf, err_buf_len, "Cancelled before start");
+        return LLME_ERR_CANCELLED;
+    }
+
+    g_last_av_err[0] = '\0';
+    av_log_set_level(AV_LOG_ERROR);
+    av_log_set_callback(llme_av_log_cb);
+    if (out_stats) memset(out_stats, 0, sizeof(*out_stats));
+
+    int32_t rc = LLME_OK;
+    AVFormatContext *out_ctx = NULL;
+    AVIOContext *out_avio = NULL;
+    StreamTsState *ts_states = NULL;
+    AVPacket *pkt = NULL;
+
+    int64_t *clip_durs_us = (int64_t *)calloc((size_t)input_count, sizeof(int64_t));
+    enum AVMediaType *out_kinds = NULL;
+    int *out_kind_ord = NULL;
+    enum AVCodecID *out_codec_ids = NULL;
+    int out_idx = 0;
+    int64_t total_duration_us = 0;
+    int64_t total_input_bytes = 0;
+
+    if (!clip_durs_us) {
+        copy_str(err_buf, err_buf_len, "Out of memory allocating merge state");
+        return LLME_ERR_FFMPEG;
+    }
+
+    int ret = avformat_alloc_output_context2(&out_ctx, NULL, output_format, output_hint);
+    if (ret < 0 || !out_ctx) {
+        free(clip_durs_us);
+        set_av_err(err_buf, err_buf_len, "Unsupported output container", ret);
+        return LLME_ERR_UNSUPPORTED;
+    }
+    out_ctx->avoid_negative_ts = AVFMT_AVOID_NEG_TS_MAKE_NON_NEGATIVE;
+
+    /* Pass 1: Probe each clip one-by-one (low RAM), clone Clip #1 streams, collect durations & verify codecs */
+    for (int32_t ci = 0; ci < input_count; ci++) {
+        if (cancel_flag && *cancel_flag) {
+            copy_str(err_buf, err_buf_len, "Operation cancelled by user");
+            rc = LLME_ERR_CANCELLED;
+            goto cleanup;
+        }
+
+        struct stat st_buf;
+        if (fstat(inputs[ci].fd, &st_buf) == 0 && st_buf.st_size > 0) {
+            total_input_bytes += (int64_t)st_buf.st_size;
+        }
+        (void)lseek(inputs[ci].fd, 0, SEEK_SET);
+
+        AVFormatContext *in_ctx = NULL;
+        AVIOContext *in_avio = NULL;
+        FdIoCtx in_io;
+        rc = open_input_fd(inputs[ci].fd, inputs[ci].filename_hint, cancel_flag, &in_ctx, &in_avio, &in_io, err_buf, err_buf_len);
+        if (rc != LLME_OK) goto cleanup;
+
+        int64_t dur = (in_ctx->duration != AV_NOPTS_VALUE && in_ctx->duration > 0) ? in_ctx->duration : 0;
+        clip_durs_us[ci] = dur;
+        total_duration_us += dur;
+
+        if (ci == 0) {
+            int count_m = 0;
+            for (unsigned int s = 0; s < in_ctx->nb_streams; s++) {
+                if (is_mergeable_stream(in_ctx->streams[s])) count_m++;
+            }
+            if (count_m == 0) {
+                close_input_fd(&in_ctx, &in_avio);
+                copy_str(err_buf, err_buf_len, "Base clip contains no mergeable video, audio, or subtitle tracks");
+                rc = LLME_ERR_INVALID_MEDIA;
+                goto cleanup;
+            }
+
+            out_kinds = (enum AVMediaType *)calloc((size_t)count_m, sizeof(enum AVMediaType));
+            out_kind_ord = (int *)calloc((size_t)count_m, sizeof(int));
+            out_codec_ids = (enum AVCodecID *)calloc((size_t)count_m, sizeof(enum AVCodecID));
+            if (!out_kinds || !out_kind_ord || !out_codec_ids) {
+                close_input_fd(&in_ctx, &in_avio);
+                copy_str(err_buf, err_buf_len, "Out of memory allocating stream descriptors");
+                rc = LLME_ERR_FFMPEG;
+                goto cleanup;
+            }
+
+            int v_ord = 0, a_ord = 0, s_ord = 0;
+            for (unsigned int s = 0; s < in_ctx->nb_streams; s++) {
+                AVStream *in_st = in_ctx->streams[s];
+                if (!is_mergeable_stream(in_st)) continue;
+
+                AVStream *out_st = avformat_new_stream(out_ctx, NULL);
+                if (!out_st) {
+                    close_input_fd(&in_ctx, &in_avio);
+                    copy_str(err_buf, err_buf_len, "Failed to allocate output stream");
+                    rc = LLME_ERR_FFMPEG;
+                    goto cleanup;
+                }
+                ret = avcodec_parameters_copy(out_st->codecpar, in_st->codecpar);
+                if (ret < 0) {
+                    close_input_fd(&in_ctx, &in_avio);
+                    set_av_err(err_buf, err_buf_len, "Failed to copy stream parameters", ret);
+                    rc = LLME_ERR_FFMPEG;
+                    goto cleanup;
+                }
+                out_st->codecpar->codec_tag = 0;
+                out_st->time_base = in_st->time_base;
+                out_st->avg_frame_rate = in_st->avg_frame_rate;
+                out_st->r_frame_rate = in_st->r_frame_rate;
+                out_st->sample_aspect_ratio = in_st->sample_aspect_ratio;
+                out_st->disposition = in_st->disposition;
+                av_dict_copy(&out_st->metadata, in_st->metadata, 0);
+
+                out_kinds[out_idx] = in_st->codecpar->codec_type;
+                out_codec_ids[out_idx] = in_st->codecpar->codec_id;
+                if (in_st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) out_kind_ord[out_idx] = v_ord++;
+                else if (in_st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) out_kind_ord[out_idx] = a_ord++;
+                else out_kind_ord[out_idx] = s_ord++;
+                out_idx++;
+            }
+            av_dict_copy(&out_ctx->metadata, in_ctx->metadata, 0);
+        } else {
+            /* Verify primary video/audio codec compatibility against Base (#1) */
+            int v_ord = 0, a_ord = 0, s_ord = 0;
+            int matched_required = 0;
+            int required_av = 0;
+            for (int m = 0; m < out_idx; m++) {
+                if (out_kinds[m] == AVMEDIA_TYPE_VIDEO || out_kinds[m] == AVMEDIA_TYPE_AUDIO) {
+                    required_av++;
+                }
+            }
+            for (unsigned int s = 0; s < in_ctx->nb_streams; s++) {
+                AVStream *in_st = in_ctx->streams[s];
+                if (!is_mergeable_stream(in_st)) continue;
+                enum AVMediaType k = in_st->codecpar->codec_type;
+                int ord = (k == AVMEDIA_TYPE_VIDEO) ? v_ord++ : (k == AVMEDIA_TYPE_AUDIO ? a_ord++ : s_ord++);
+                for (int m = 0; m < out_idx; m++) {
+                    if (out_kinds[m] == k && out_kind_ord[m] == ord) {
+                        if (in_st->codecpar->codec_id != out_codec_ids[m]) {
+                            close_input_fd(&in_ctx, &in_avio);
+                            snprintf(err_buf, err_buf_len, "Clip #%d codec does not match Clip #1", ci + 1);
+                            rc = LLME_ERR_INVALID_MEDIA;
+                            goto cleanup;
+                        }
+                        if (k == AVMEDIA_TYPE_VIDEO || k == AVMEDIA_TYPE_AUDIO) {
+                            matched_required++;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (matched_required < required_av) {
+                close_input_fd(&in_ctx, &in_avio);
+                snprintf(err_buf, err_buf_len, "Clip #%d is missing required video/audio streams from Clip #1", ci + 1);
+                rc = LLME_ERR_INVALID_MEDIA;
+                goto cleanup;
+            }
+        }
+
+        close_input_fd(&in_ctx, &in_avio);
+    }
+
+    /* Optional auto-chapters at each clip boundary */
+    if (create_chapters && total_duration_us > 0) {
+        out_ctx->chapters = (AVChapter **)av_calloc((size_t)input_count, sizeof(AVChapter *));
+        if (out_ctx->chapters) {
+            int64_t cum_us = 0;
+            unsigned int ch_ok = 0;
+            for (int32_t ci = 0; ci < input_count; ci++) {
+                int64_t d = (clip_durs_us[ci] > 0) ? clip_durs_us[ci] : 1000000LL;
+                AVChapter *ch = (AVChapter *)av_mallocz(sizeof(AVChapter));
+                if (!ch) break;
+                ch->id = ci + 1;
+                ch->time_base = (AVRational){1, 1000000};
+                ch->start = cum_us;
+                ch->end = cum_us + d;
+                char title_buf[256];
+                derive_chapter_title(inputs[ci].chapter_title, inputs[ci].filename_hint, ci, title_buf, sizeof(title_buf));
+                av_dict_set(&ch->metadata, "title", title_buf, 0);
+                out_ctx->chapters[ch_ok++] = ch;
+                cum_us += d;
+            }
+            out_ctx->nb_chapters = ch_ok;
+        }
+    }
+
+    /* Prepare output AVIO */
+    FdIoCtx out_io;
+    memset(&out_io, 0, sizeof(out_io));
+    out_io.fd = output_fd;
+    out_io.cancel_flag = cancel_flag;
+
+    if (lseek(output_fd, 0, SEEK_SET) < 0 && errno != ESPIPE) {
+        copy_str(err_buf, err_buf_len, "Cannot seek output file descriptor");
+        rc = LLME_ERR_IO;
+        goto cleanup;
+    }
+
+    unsigned char *out_buf = (unsigned char *)av_malloc(LLME_IO_BUF_SIZE);
+    out_avio = out_buf ? avio_alloc_context(
+        out_buf, LLME_IO_BUF_SIZE, 1, &out_io, NULL, fd_write_packet, fd_seek
+    ) : NULL;
+    if (!out_avio) {
+        if (out_buf) av_free(out_buf);
+        copy_str(err_buf, err_buf_len, "Failed to allocate output AVIOContext");
+        rc = LLME_ERR_FFMPEG;
+        goto cleanup;
+    }
+
+    out_ctx->pb = out_avio;
+    out_ctx->flags |= AVFMT_FLAG_CUSTOM_IO;
+    out_ctx->interrupt_callback.callback = io_interrupt_cb;
+    out_ctx->interrupt_callback.opaque = &out_io;
+
+    g_last_av_err[0] = '\0';
+    ret = avformat_write_header(out_ctx, NULL);
+    if (ret < 0) {
+        set_av_err(err_buf, err_buf_len, "Container does not accept merged streams", ret);
+        rc = (out_io.last_errno == ENOSPC) ? LLME_ERR_NO_SPACE : LLME_ERR_UNSUPPORTED;
+        goto cleanup_out_avio;
+    }
+
+    ts_states = (StreamTsState *)calloc((size_t)out_idx, sizeof(StreamTsState));
+    if (!ts_states) {
+        copy_str(err_buf, err_buf_len, "Out of memory allocating stream timestamp state");
+        rc = LLME_ERR_FFMPEG;
+        goto cleanup_out_avio;
+    }
+    for (int m = 0; m < out_idx; m++) {
+        AVStream *out_st = out_ctx->streams[m];
+        ts_states[m].is_video = (out_st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) ? 1 : 0;
+        ts_states[m].is_subtitle = (out_st->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) ? 1 : 0;
+        ts_states[m].out_tb = out_st->time_base;
+        ts_states[m].fps = (out_st->avg_frame_rate.num > 0 && out_st->avg_frame_rate.den > 0)
+            ? out_st->avg_frame_rate : out_st->r_frame_rate;
+        ts_states[m].last_dts = AV_NOPTS_VALUE;
+    }
+
+    pkt = av_packet_alloc();
+    if (!pkt) {
+        copy_str(err_buf, err_buf_len, "Out of memory allocating AVPacket");
+        rc = LLME_ERR_FFMPEG;
+        goto cleanup_out_avio;
+    }
+
+    ProgressTracker prog;
+    memset(&prog, 0, sizeof(prog));
+    prog.total_duration_us = total_duration_us;
+    prog.base_start_us = 0;
+    prog.total_input_bytes = total_input_bytes;
+
+    uint64_t packets_copied = 0;
+    uint64_t completed_read_bytes = 0;
+    int64_t clip_base_us = 0;
+
+    /* Pass 2: Sequentially stream-copy each clip with seamless timestamp offsetting */
+    for (int32_t ci = 0; ci < input_count && rc == LLME_OK; ci++) {
+        if (cancel_flag && *cancel_flag) {
+            copy_str(err_buf, err_buf_len, "Operation cancelled by user");
+            rc = LLME_ERR_CANCELLED;
+            break;
+        }
+
+        (void)lseek(inputs[ci].fd, 0, SEEK_SET);
+        AVFormatContext *in_ctx = NULL;
+        AVIOContext *in_avio = NULL;
+        FdIoCtx in_io;
+        rc = open_input_fd(inputs[ci].fd, inputs[ci].filename_hint, cancel_flag, &in_ctx, &in_avio, &in_io, err_buf, err_buf_len);
+        if (rc != LLME_OK) break;
+
+        int *stream_map = (int *)malloc(in_ctx->nb_streams * sizeof(int));
+        if (!stream_map) {
+            close_input_fd(&in_ctx, &in_avio);
+            copy_str(err_buf, err_buf_len, "Out of memory allocating clip stream map");
+            rc = LLME_ERR_FFMPEG;
+            break;
+        }
+        for (unsigned int s = 0; s < in_ctx->nb_streams; s++) stream_map[s] = -1;
+
+        int v_ord = 0, a_ord = 0, s_ord = 0;
+        for (unsigned int s = 0; s < in_ctx->nb_streams; s++) {
+            AVStream *in_st = in_ctx->streams[s];
+            if (!is_mergeable_stream(in_st)) continue;
+            enum AVMediaType k = in_st->codecpar->codec_type;
+            int ord = (k == AVMEDIA_TYPE_VIDEO) ? v_ord++ : (k == AVMEDIA_TYPE_AUDIO ? a_ord++ : s_ord++);
+            for (int m = 0; m < out_idx; m++) {
+                if (out_kinds[m] == k && out_kind_ord[m] == ord && in_st->codecpar->codec_id == out_codec_ids[m]) {
+                    stream_map[s] = m;
+                    ts_states[m].in_tb = in_st->time_base;
+                    break;
+                }
+            }
+        }
+
+        int64_t in_start_us = (in_ctx->start_time != AV_NOPTS_VALUE && in_ctx->start_time > 0) ? in_ctx->start_time : 0;
+        int64_t clip_max_end_us = clip_base_us;
+
+        while (1) {
+            if (cancel_flag && *cancel_flag) {
+                copy_str(err_buf, err_buf_len, "Operation cancelled by user");
+                rc = LLME_ERR_CANCELLED;
+                break;
+            }
+
+            ret = av_read_frame(in_ctx, pkt);
+            if (ret == AVERROR_EOF) {
+                rc = LLME_OK;
+                break;
+            }
+            if (ret < 0) {
+                if (cancel_flag && *cancel_flag) {
+                    copy_str(err_buf, err_buf_len, "Operation cancelled by user");
+                    rc = LLME_ERR_CANCELLED;
+                } else {
+                    set_av_err(err_buf, err_buf_len, "Read error during merge stream copy", ret);
+                    rc = LLME_ERR_IO;
+                }
+                break;
+            }
+
+            int mapped = (pkt->stream_index >= 0 && (unsigned int)pkt->stream_index < in_ctx->nb_streams)
+                ? stream_map[pkt->stream_index] : -1;
+            if (mapped < 0) {
+                av_packet_unref(pkt);
+                continue;
+            }
+
+            AVStream *in_st = in_ctx->streams[pkt->stream_index];
+            AVStream *out_st = out_ctx->streams[mapped];
+            StreamTsState *ts = &ts_states[mapped];
+
+            if (in_start_us > 0) {
+                int64_t shift_in = av_rescale_q(in_start_us, (AVRational){1, 1000000}, in_st->time_base);
+                if (pkt->pts != AV_NOPTS_VALUE) pkt->pts -= shift_in;
+                if (pkt->dts != AV_NOPTS_VALUE) pkt->dts -= shift_in;
+            }
+
+            int64_t raw_pts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
+            av_packet_rescale_ts(pkt, in_st->time_base, out_st->time_base);
+
+            int64_t offset_out = av_rescale_q(clip_base_us, (AVRational){1, 1000000}, out_st->time_base);
+            if (pkt->pts != AV_NOPTS_VALUE) pkt->pts += offset_out;
+            if (pkt->dts != AV_NOPTS_VALUE) pkt->dts += offset_out;
+            pkt->pos = -1;
+            pkt->stream_index = mapped;
+
+            if (!ts->is_subtitle) {
+                int64_t ref_ts = AV_NOPTS_VALUE;
+                if (pkt->pts != AV_NOPTS_VALUE && pkt->dts != AV_NOPTS_VALUE) {
+                    ref_ts = (pkt->pts > pkt->dts) ? pkt->pts : pkt->dts;
+                } else if (pkt->pts != AV_NOPTS_VALUE) {
+                    ref_ts = pkt->pts;
+                } else if (pkt->dts != AV_NOPTS_VALUE) {
+                    ref_ts = pkt->dts;
+                }
+                if (ref_ts != AV_NOPTS_VALUE) {
+                    int64_t end_out = ref_ts + (pkt->duration > 0 ? pkt->duration : 0);
+                    int64_t end_us = av_rescale_q(end_out, out_st->time_base, (AVRational){1, 1000000});
+                    if (pkt->duration <= 0 && ts->is_video && ts->fps.num > 0 && ts->fps.den > 0) {
+                        end_us += (int64_t)((1000000.0 * ts->fps.den) / (double)ts->fps.num);
+                    }
+                    if (end_us > clip_max_end_us) clip_max_end_us = end_us;
+                }
+            }
+
+            uint64_t total_read_now = completed_read_bytes + in_io.bytes_transferred;
+            if (ts->is_video) {
+                AVPacket *queued = av_packet_alloc();
+                if (!queued) {
+                    av_packet_unref(pkt);
+                    copy_str(err_buf, err_buf_len, "Out of memory queuing merged video packet");
+                    rc = LLME_ERR_FFMPEG;
+                    break;
+                }
+                av_packet_move_ref(queued, pkt);
+
+                if (ts->mode_decided && ts->use_pts_pool) {
+                    int64_t pval = (queued->pts != AV_NOPTS_VALUE) ? queued->pts :
+                                   (queued->dts != AV_NOPTS_VALUE ? queued->dts :
+                                    (ts->has_last_dts ? ts->last_dts + ts->frame_dur : offset_out));
+                    pts_pool_insert(ts, pval);
+                }
+
+                ts->q[ts->q_len] = queued;
+                ts->q_raw_pts[ts->q_len] = raw_pts;
+                ts->q_len++;
+
+                if (ts->q_len >= LLME_REORDER_CAP) {
+                    if (!ts->mode_decided) decide_video_ts_mode(ts);
+                    rc = pop_and_write_one_video(
+                        out_ctx, ts, &prog, total_read_now, &out_io,
+                        cancel_flag, progress_cb, user_data, &packets_copied, err_buf, err_buf_len
+                    );
+                    if (rc != LLME_OK) break;
+                }
+            } else {
+                rc = write_packet_guarded(
+                    out_ctx, ts, pkt, &prog, total_read_now, &out_io,
+                    cancel_flag, progress_cb, user_data, &packets_copied, err_buf, err_buf_len
+                );
+                av_packet_unref(pkt);
+                if (rc != LLME_OK) break;
+            }
+        }
+
+        /* Flush buffered video packets cleanly at end of each clip before moving to the next */
+        for (int m = 0; m < out_idx && rc == LLME_OK; m++) {
+            if (!ts_states[m].is_video) continue;
+            if (ts_states[m].q_len > 0 && !ts_states[m].mode_decided) {
+                decide_video_ts_mode(&ts_states[m]);
+            }
+            while (ts_states[m].q_len > 0 && rc == LLME_OK) {
+                rc = pop_and_write_one_video(
+                    out_ctx, &ts_states[m], &prog, completed_read_bytes + in_io.bytes_transferred, &out_io,
+                    cancel_flag, progress_cb, user_data, &packets_copied, err_buf, err_buf_len
+                );
+            }
+            ts_states[m].mode_decided = 0;
+            ts_states[m].use_pts_pool = 0;
+            ts_states[m].pool_len = 0;
+        }
+
+        completed_read_bytes += in_io.bytes_transferred;
+        free(stream_map);
+        close_input_fd(&in_ctx, &in_avio);
+
+        if (rc != LLME_OK) break;
+
+        /* Advance clip_base_us safely past every stream's final written packet */
+        int64_t next_base_us = (clip_max_end_us > clip_base_us)
+            ? clip_max_end_us
+            : (clip_base_us + (clip_durs_us[ci] > 0 ? clip_durs_us[ci] : 0));
+        for (int m = 0; m < out_idx; m++) {
+            if (!ts_states[m].is_subtitle && ts_states[m].has_last_dts) {
+                int64_t last_us = av_rescale_q(ts_states[m].last_dts, ts_states[m].out_tb, (AVRational){1, 1000000}) + 1000LL;
+                if (last_us > next_base_us) next_base_us = last_us;
+            }
+        }
+        clip_base_us = next_base_us;
+    }
+
+    av_packet_free(&pkt);
+
+    if (rc == LLME_OK) {
+        g_last_av_err[0] = '\0';
+        ret = av_write_trailer(out_ctx);
+        avio_flush(out_ctx->pb);
+        if (ret < 0) {
+            if (out_io.last_errno == ENOSPC || ret == AVERROR(ENOSPC)) {
+                copy_str(err_buf, err_buf_len, "Not enough storage space writing file trailer");
+                rc = LLME_ERR_NO_SPACE;
+            } else {
+                set_av_err(err_buf, err_buf_len, "Failed to finalize merged container", ret);
+                rc = LLME_ERR_IO;
+            }
+        } else {
+            if (out_stats) {
+                out_stats->bytes_written = out_io.bytes_transferred;
+                out_stats->packets_copied = packets_copied;
+            }
+            if (progress_cb) {
+                progress_cb(user_data, 100.0, out_io.bytes_transferred, packets_copied);
+            }
+        }
+    }
+
+cleanup_out_avio:
+    if (ts_states) {
+        for (int m = 0; m < out_idx; m++) {
+            for (int q = 0; q < ts_states[m].q_len; q++) {
+                av_packet_free(&ts_states[m].q[q]);
+            }
+        }
+        free(ts_states);
+    }
+    avformat_free_context(out_ctx);
+    out_ctx = NULL;
+    av_freep(&out_avio->buffer);
+    avio_context_free(&out_avio);
+
+cleanup:
+    if (pkt) av_packet_free(&pkt);
+    if (out_ctx) avformat_free_context(out_ctx);
+    free(out_kinds);
+    free(out_kind_ord);
+    free(out_codec_ids);
+    free(clip_durs_us);
+    return rc;
+}
+
 const char *llme_ffmpeg_version(void) {
     return av_version_info();
 }

@@ -740,8 +740,7 @@ private fun MergeClipCard(
 
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         if (ext.isNotBlank()) {
                             Surface(

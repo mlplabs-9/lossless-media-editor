@@ -1,3 +1,44 @@
 # Lossless Media Editor (LLME)
 
-Offline, ad-free, lossless media utility powered by a Rust core engine + LGPL FFmpeg wrapper and native UI (Android first).
+Keep the audio track you want, add subtitles, or join matching clips on your Android device. LLME works offline and saves your edits to a new file.
+
+**In development** · [v0.7.0-alpha.1](https://github.com/mlplabs-9/lossless-media-editor/tree/v0.7.0-alpha.1) · Android API 26+ · ARM64 (`arm64-v8a`) · English and Hindi
+
+## Try it with a dual-audio video
+
+1. Open an MKV file with two audio tracks.
+2. Open **Track Manager** (called **Tracks** in compact layouts). Keep the video selected and deselect the audio track you want to leave out.
+3. Keep MKV as the output container. In the same tab, choose **Save New File**, select a destination, and tap **Save**.
+4. Tap **Inspect New File**. The new file should contain the video and just the audio track you kept.
+
+## What you can edit
+
+| Task | What LLME does |
+| --- | --- |
+| Tracks | Inspect streams, keep or remove tracks, or extract a single audio or subtitle track. |
+| Containers | Copy selected tracks into a compatible container (remux). Add external audio or subtitles and adjust their timing. |
+| Metadata | Change track titles, language codes, and the **Default** and **Forced** flags. |
+| Trim | Choose a range using timestamps, nearby video keyframes, or existing chapters. |
+| Merge | Join compatible clips in order and optionally create chapters at clip boundaries. |
+
+## What “lossless” means
+
+LLME copies the selected audio and video streams without re-encoding them. Changing the container, timing, or metadata can change the file size and checksum.
+
+- **Extract** saves one original track. It skips pending metadata edits, trim settings, and added tracks.
+- Video cuts can shift to a nearby keyframe. Check **Effective cut** before saving.
+- Trim and external tracks cannot be exported together. Save the trimmed file first, then open it to add external audio or subtitles.
+- The output container must support the selected tracks. If LLME flags a track as incompatible, choose another container or leave that track out.
+
+## Build and test
+
+The [Android app](https://github.com/mlplabs-9/lossless-media-editor/tree/main/android) uses Kotlin and Jetpack Compose. UniFFI connects it to the [Rust core](https://github.com/mlplabs-9/lossless-media-editor/tree/main/core), which uses FFmpeg for media processing.
+
+- [Android Debug APK](https://github.com/mlplabs-9/lossless-media-editor/blob/main/.github/workflows/android-debug.yml) builds the native libraries for ARM64, generates Kotlin bindings, and packages the debug APK. The workflow uploads it as `llme-debug-apk`.
+- [Rust Core CI](https://github.com/mlplabs-9/lossless-media-editor/blob/main/.github/workflows/rust-core-ci.yml) lists the host dependencies and runs unit and integration tests, Clippy, and Cargo Audit.
+
+To run the core tests on Linux, install Rust and Cargo, a C compiler, pkg-config, the FFmpeg command-line tools, and the development libraries for libavformat, libavcodec, and libavutil. Run this command from the repository root.
+
+```sh
+cargo test --manifest-path core/Cargo.toml
+```

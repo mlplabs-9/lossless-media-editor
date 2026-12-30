@@ -1,6 +1,6 @@
-# Lossless Media Editor (LLME)
+# Lossless Media Editor
 
-Keep the audio track you want, add subtitles, or join matching clips on your Android device. LLME works offline and saves your edits to a new file.
+Lossless Media Editor (LLME) lets you keep the audio track you want, add subtitles, or join matching clips on your Android device. It works offline and saves your edits to a new file.
 
 **In development** · [v0.7.0-alpha.1](https://github.com/mlplabs-9/lossless-media-editor/tree/v0.7.0-alpha.1) · Android API 26+ · ARM64 (`arm64-v8a`) · English and Hindi
 

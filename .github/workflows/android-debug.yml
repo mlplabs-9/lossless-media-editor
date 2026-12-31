@@ -78,6 +78,10 @@ jobs:
           export AR_aarch64_linux_android="$TOOLCHAIN/bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          if [[ "$MODE" == cold ]]; then
+            # Normalize embedded source locations without reading the normal registry.
+            RUSTFLAGS+=" --remap-path-prefix=$CARGO_HOME=$HOME/.cargo"
+          fi
           export FFMPEG_INCLUDE_DIR="$FFMPEG_PREFIX/include"
           export FFMPEG_LIB_DIR="$FFMPEG_PREFIX/lib"
           cargo build --locked --manifest-path core/Cargo.toml -p llme-ffi --release --target aarch64-linux-android

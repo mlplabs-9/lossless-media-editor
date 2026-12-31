@@ -8,6 +8,7 @@ import subprocess
 DOCS = {b"README.md", b".github/pull_request_template.md"}
 ANDROID_CI = b".github/workflows/android-debug.yml"
 RUST_CI = b".github/workflows/rust-core-ci.yml"
+ANDROID_BUILD = {ANDROID_CI, b".github/ci/ffmpeg.py", b".github/ci/build-ffmpeg.sh"}
 
 
 def git(*args):
@@ -99,9 +100,13 @@ def main():
     for name in sorted(DOCS if names is None else DOCS & names):
         validate_doc(name)
     plan = select(names)
+    # Compare clean and normal checkouts only on PRs that can change the native build.
+    cold = event == "pull_request" and (names is None or bool(ANDROID_BUILD & names))
     print(f"Selected: {plan} at {sha}")
+    print(f"Additional cold build: {cold}")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         print(f"plan={plan}", file=out)
+        print(f"cold={str(cold).lower()}", file=out)
         print(f"tested_sha={sha}", file=out)
 
 

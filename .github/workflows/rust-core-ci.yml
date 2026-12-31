@@ -1,23 +1,26 @@
 name: Rust Core CI
 
 on:
-  push:
-    branches: [ "main", "feat/**", "fix/**" ]
-    paths:
-      - "core/**"
-      - ".github/workflows/rust-core-ci.yml"
-  pull_request:
-    branches: [ "main" ]
-    paths:
-      - "core/**"
+  workflow_call:
+    outputs:
+      tested_sha:
+        description: Commit verified at the end of the job
+        value: ${{ jobs.core-quality-gate.outputs.tested_sha }}
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   core-quality-gate:
     runs-on: ubuntu-latest
+    outputs:
+      tested_sha: ${{ steps.receipt.outputs.sha }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Install FFmpeg dev libraries (LGPL headers) & CLI for tests
         run: |
@@ -40,3 +43,11 @@ jobs:
 
       - name: Run cargo audit (security check)
         run: cargo audit --file core/Cargo.lock
+
+      - name: Confirm tested checkout
+        id: receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"

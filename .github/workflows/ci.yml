@@ -1,0 +1,86 @@
+name: LLME CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llme-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      plan: ${{ steps.select.outputs.plan }}
+      tested_sha: ${{ steps.select.outputs.tested_sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check metadata and select jobs from Git
+        id: select
+        run: python3 -I .github/ci/select_jobs.py
+
+  android:
+    needs: scope
+    if: needs.scope.outputs.plan == 'android' || needs.scope.outputs.plan == 'both'
+    uses: ./.github/workflows/android-debug.yml
+
+  rust:
+    needs: scope
+    if: needs.scope.outputs.plan == 'rust' || needs.scope.outputs.plan == 'both'
+    uses: ./.github/workflows/rust-core-ci.yml
+
+  gate:
+    name: ${{ github.event_name == 'pull_request' && 'llme-ci' || format('llme-{0}', github.event_name) }}
+    if: ${{ always() }}
+    needs: [scope, android, rust]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify selected jobs and checkout identity
+        if: ${{ always() }}
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        shell: python3 -I {0}
+        run: |
+          import json, os
+
+          jobs = json.loads(os.environ['JOBS'])
+          sha = os.environ['GITHUB_SHA']
+
+          def require(ok, message):
+              if not ok:
+                  raise SystemExit(message)
+
+          def passed(job):
+              return (job.get('result') == 'success' and
+                      job.get('outputs', {}).get('tested_sha') == sha)
+
+          require(set(jobs) == {'scope', 'android', 'rust'}, 'Incomplete job list')
+          require(sha and passed(jobs['scope']), 'Scope failed or checkout changed')
+          plan = jobs['scope']['outputs'].get('plan')
+          require(plan in ('docs', 'android', 'rust', 'both'), 'Missing or invalid plan')
+          if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+              require(plan == 'both', 'Full manual check required')
+          for name in ('android', 'rust'):
+              job = jobs[name]
+              if plan in ('both', name):
+                  require(passed(job), f'{name} failed, missing or wrong SHA')
+              else:
+                  require(job.get('result') == 'skipped', f'Unexpected {name} result')
+          print(f'Passed: {plan} at {sha}')
+
+      - name: Reject a cancelled check
+        if: ${{ cancelled() }}
+        run: exit 1

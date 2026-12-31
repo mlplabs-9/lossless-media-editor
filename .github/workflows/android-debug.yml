@@ -1,21 +1,29 @@
 name: Android Debug APK
 
 on:
-  push:
-    branches: [ "main", "feat/**", "fix/**" ]
-  pull_request:
-    branches: [ "main" ]
+  workflow_call:
+    outputs:
+      tested_sha:
+        description: Commit verified at the end of the job
+        value: ${{ jobs.build-debug.outputs.tested_sha }}
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-debug:
     runs-on: ubuntu-latest
+    outputs:
+      tested_sha: ${{ steps.receipt.outputs.sha }}
     env:
       FFMPEG_VERSION: "7.1.1"
       ANDROID_API: "26"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Install host FFmpeg headers (for uniffi-bindgen host build)
         run: |
@@ -116,11 +124,22 @@ jobs:
         run: gradle :app:assembleDebug --no-daemon
 
       - name: Show APK size & upload artifact
-        run: ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+        run: |
+          test -s android/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: llme-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
           retention-days: 7
+
+      - name: Confirm tested checkout
+        id: receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"

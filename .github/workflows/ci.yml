@@ -17,10 +17,11 @@ concurrency:
 
 jobs:
   scope:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       plan: ${{ steps.select.outputs.plan }}
+      cold: ${{ steps.select.outputs.cold }}
       tested_sha: ${{ steps.select.outputs.tested_sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -36,6 +37,13 @@ jobs:
     if: needs.scope.outputs.plan == 'android' || needs.scope.outputs.plan == 'both'
     uses: ./.github/workflows/android-debug.yml
 
+  android_cold:
+    needs: scope
+    if: needs.scope.outputs.cold == 'true'
+    uses: ./.github/workflows/android-debug.yml
+    with:
+      cold: true
+
   rust:
     needs: scope
     if: needs.scope.outputs.plan == 'rust' || needs.scope.outputs.plan == 'both'
@@ -44,8 +52,8 @@ jobs:
   gate:
     name: ${{ github.event_name == 'pull_request' && 'llme-ci' || format('llme-{0}', github.event_name) }}
     if: ${{ always() }}
-    needs: [scope, android, rust]
-    runs-on: ubuntu-latest
+    needs: [scope, android, android_cold, rust]
+    runs-on: ubuntu-26.04
     timeout-minutes: 2
     steps:
       - name: Verify selected jobs and checkout identity
@@ -67,12 +75,20 @@ jobs:
               return (job.get('result') == 'success' and
                       job.get('outputs', {}).get('tested_sha') == sha)
 
-          require(set(jobs) == {'scope', 'android', 'rust'}, 'Incomplete job list')
+          require(set(jobs) == {'scope', 'android', 'android_cold', 'rust'}, 'Incomplete job list')
           require(sha and passed(jobs['scope']), 'Scope failed or checkout changed')
           plan = jobs['scope']['outputs'].get('plan')
           require(plan in ('docs', 'android', 'rust', 'both'), 'Missing or invalid plan')
           if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
               require(plan == 'both', 'Full manual check required')
+          cold = jobs['scope']['outputs'].get('cold')
+          require(cold in ('true', 'false'), 'Missing cold build decision')
+          if cold == 'true':
+              require(os.environ['GITHUB_EVENT_NAME'] == 'pull_request' and
+                      plan in ('android', 'both'), 'Unexpected cold build request')
+              require(passed(jobs['android_cold']), 'Cold build failed, missing or wrong SHA')
+          else:
+              require(jobs['android_cold'].get('result') == 'skipped', 'Unexpected cold build result')
           for name in ('android', 'rust'):
               job = jobs[name]
               if plan in ('both', name):

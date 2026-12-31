@@ -28,6 +28,15 @@ android {
 
     buildTypes {
         release { isMinifyEnabled = false }
+
+        create("tablet") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".testing"
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
+            // Only the owner signs a selected, verified APK on the tablet.
+            signingConfig = null
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

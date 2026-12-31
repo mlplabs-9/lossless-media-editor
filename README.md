@@ -34,7 +34,9 @@ LLME copies the selected audio and video streams without re-encoding them. Chang
 
 The [Android app](https://github.com/mlplabs-9/lossless-media-editor/tree/main/android) uses Kotlin and Jetpack Compose. UniFFI connects it to the [Rust core](https://github.com/mlplabs-9/lossless-media-editor/tree/main/core), which uses FFmpeg for media processing.
 
-- [Android Debug APK](https://github.com/mlplabs-9/lossless-media-editor/blob/main/.github/workflows/android-debug.yml) builds the native libraries for ARM64, generates Kotlin bindings, and packages the debug APK. The workflow uploads it as `llme-debug-apk`.
+- [Android Debug APK](https://github.com/mlplabs-9/lossless-media-editor/blob/main/.github/workflows/android-debug.yml) builds the ARM64 libraries and generates Kotlin bindings. Each build uploads two artifacts. The `ci` APK checks the original app (`com.llme.app`). The unsigned `input` APK is for **LLME Test** (`com.llme.app.testing`) and requires separate verification and signing before installation.
+  - APK names follow `LLME-<versionName>-c<versionCode>-<role>-<mode>-arm64-r<runId>-a<attempt>.apk`. The mode is `normal` or `cold`. Each archive contains one APK, its SHA-256 checksum and `build-info.json` with the source and tested commit IDs.
+  - Artifacts are kept for 7 days by default. Pushes to `main` and manual Android builds with the extended retention option use up to 30 days, subject to repository limits.
 - [Rust Core CI](https://github.com/mlplabs-9/lossless-media-editor/blob/main/.github/workflows/rust-core-ci.yml) lists the host dependencies and runs unit and integration tests, Clippy, and Cargo Audit.
 
 To run the core tests on Linux, install Rust and Cargo, a C compiler, pkg-config, the FFmpeg command-line tools, and the development libraries for libavformat, libavcodec, and libavutil. Run this command from the repository root.

@@ -13,8 +13,10 @@ echo "$sha256  ffmpeg.tar.xz" | sha256sum --check -
 tar -xf ffmpeg.tar.xz
 cd "ffmpeg-$FFMPEG_VERSION"
 
-# Keep configure's embedded prefix independent of the cache location.
-./configure --prefix="$work/stage" \
+# Keep the original prefix in the binaries. DESTDIR isolates the actual install.
+prefix="$HOME/ffmpeg-android-arm64"
+stage="$work/stage$prefix"
+./configure --prefix="$prefix" \
   --target-os=android --arch=aarch64 --cpu=armv8-a --enable-cross-compile \
   --cc="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang" \
   --cxx="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang++" \
@@ -37,11 +39,11 @@ SLIB_INSTALL_NAME=$(SLIBNAME_WITH_MAJOR)
 SLIB_INSTALL_LINKS=$(SLIBNAME)
 MAKEOF
 make -j"$(nproc)"
-make install
+make install DESTDIR="$work/stage"
 
 # Cache only the headers and three libraries consumed by the native build.
 mkdir -p "$FFMPEG_PREFIX/lib"
-cp -R "$work/stage/include" "$FFMPEG_PREFIX/"
+cp -R "$stage/include" "$FFMPEG_PREFIX/"
 for lib in avutil avcodec avformat; do
-  cp -L "$work/stage/lib/lib$lib.so" "$FFMPEG_PREFIX/lib/"
+  cp -L "$stage/lib/lib$lib.so" "$FFMPEG_PREFIX/lib/"
 done

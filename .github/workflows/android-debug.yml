@@ -42,6 +42,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test native APK validation
+        run: python3 -IB .github/ci/test_native_apk.py -v
+
       - name: Install host libraries for UniFFI
         run: |
           sudo apt-get update
@@ -132,7 +135,7 @@ jobs:
           fi
           gradle :app:assembleDebug :app:assembleTablet "${flags[@]}"
 
-      - name: Check APK identities, signatures and alignment and write SHA-256 receipts
+      - name: Verify APK identities, signatures and native libraries before staging receipts
         id: package
         env:
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

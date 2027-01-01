@@ -16,6 +16,10 @@ on:
         description: Rebuild FFmpeg and start with empty Cargo and Gradle directories
         type: boolean
         default: false
+      keep:
+        description: Retain this selected manual build for up to 30 days
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,6 +41,9 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+
+      - name: Test native APK validation
+        run: python3 -IB .github/ci/test_native_apk.py -v
 
       - name: Install host libraries for UniFFI
         run: |
@@ -116,7 +123,7 @@ jobs:
           cache-disabled: ${{ inputs.cold }}
           cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
 
-      - name: Build Debug APK
+      - name: Build debug and unsigned tablet APKs
         working-directory: android
         run: |
           set -euo pipefail
@@ -126,18 +133,37 @@ jobs:
           if [[ "$MODE" == cold ]]; then
             flags+=(--no-build-cache --no-configuration-cache)
           fi
-          gradle :app:assembleDebug "${flags[@]}"
-          apk=app/build/outputs/apk/debug/app-debug.apk
-          test -s "$apk"
-          sha256sum "$apk"
+          gradle :app:assembleDebug :app:assembleTablet "${flags[@]}"
 
-      - name: Upload Debug APK
+      - name: Verify APK identities, signatures and native libraries before staging receipts
+        id: package
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          ARTIFACT_DAYS: >-
+            ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+            (github.event_name == 'workflow_dispatch' && inputs.keep)) && 30 || 7 }}
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/zipalign" ]]; then
+            sdkmanager 'build-tools;35.0.0'
+          fi
+          python3 -I .github/ci/package_apks.py
+
+      - name: Upload CI debug APK and receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.cold && 'llme-debug-apk-cold' || 'llme-debug-apk' }}
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: ${{ steps.package.outputs.ci }}
+          path: ${{ runner.temp }}/llme-apks/ci/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ steps.package.outputs.days }}
+
+      - name: Upload unsigned tablet input and receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.input }}
+          path: ${{ runner.temp }}/llme-apks/input/
+          if-no-files-found: error
+          retention-days: ${{ steps.package.outputs.days }}
 
       - name: Confirm tested checkout
         id: receipt

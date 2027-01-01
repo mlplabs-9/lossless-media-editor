@@ -28,6 +28,15 @@ android {
 
     buildTypes {
         release { isMinifyEnabled = false }
+
+        create("tablet") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".testing"
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
+            // Only the owner signs a selected, verified APK on the tablet.
+            signingConfig = null
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -54,5 +63,5 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("net.java.dev.jna:jna:5.15.0@aar")
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
 }

@@ -6,7 +6,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import zipfile
+
+# The workflow runs Python in isolated mode, without the script directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from native_apk import inspect_native
 
 
 def require(condition, message):
@@ -40,11 +45,11 @@ def inspect_apk(tools, apk, role):
     with zipfile.ZipFile(apk) as archive:
         names = archive.namelist()
         require(len(set(names)) == len(names) and archive.testzip() is None, "Bad APK ZIP")
-        libs = {name: hashlib.sha256(archive.read(name)).hexdigest()
-                for name in names if name.endswith(".so")}
-        require("lib/arm64-v8a/libllme_ffi.so" in libs and
-                all(re.fullmatch(r"lib/arm64-v8a/[^/]+\.so", name) for name in libs),
-                "Expected only ARM64 libraries")
+        try:
+            libs = inspect_native(archive)
+        except ValueError as error:
+            raise SystemExit(f"{role} APK: {error}") from error
+        print(f"{role} APK: {len(libs)} ARM64 libraries passed ZIP, LOAD, RELRO and link checks")
         if tablet:
             require(not any(re.fullmatch(r"META-INF/([^/]+\.(SF|RSA|DSA|EC)|SIG-[^/]+)",
                                          name, re.I) for name in names), "JAR signature found")
